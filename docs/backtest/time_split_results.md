@@ -90,8 +90,11 @@ over each hull's whole identity history, with no cutoff.
 | `n_flags` | 0.920 [0.896, 0.942] | 0.877 [0.837, 0.913] |
 | `mmsi_rate` | **0.840 [0.812, 0.866]** | **0.776 [0.716, 0.831]** |
 
-The plan reports an AUC of 0.84 for the churn count, falling to 0.77 within
-tankers. Dropping the cutoff reproduces 0.840 and 0.776.
+The pilot recorded an AUC of 0.84 for MMSI churn, falling to 0.77 within
+tankers, and the plan first described it as the churn count. Dropping the
+cutoff reproduces 0.840 and 0.776 with the per-year rate, `mmsi_rate`. The
+count, `n_mmsi`, scores 0.901 and 0.862, close to the AUC of about 0.89 that
+the churn rule's 12.5 catches per 20 imply (see the evidence log).
 
 Two different cohorts and two different control sets landing on the same two
 numbers is unlikely to be a coincidence. The most plausible reading is that the
