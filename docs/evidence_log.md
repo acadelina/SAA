@@ -9,7 +9,7 @@ Every number the Milestone 2 plan relies on, with where it came from and what li
 | New MMSIs per vessel-year, shadow group | 0.65 | Pilot script | MMSI changes in the GFW history divided by vessel-years | Measured today, after designation |
 | New MMSIs per vessel-year, comparison group | 0.18 | Pilot script | Same method as the shadow group | Measured today, after designation |
 | Churn ratio between groups | 3.6 times | Pilot script | 0.65 divided by 0.18 | Rounded; sensitive to the two group means |
-| One-feature AUC for MMSI churn | 0.84 | Pilot script | Churn count used as the only score | Mixes ship types; see the tanker figure below. The backtest reproduces 0.84 with the per-year rate, not the count, which scores 0.90 over full history; see the binormal row below |
+| One-feature AUC for MMSI churn | 0.84 | Pilot script | Recorded by the pilot as the churn count used as the only score; the backtest reproduces it with the per-year rate (the pilot script is not in the repo, so this is unconfirmed) | Mixes ship types; see the tanker figure below. Over full history the count scores 0.90 in the backtest, not 0.84; see the binormal row below |
 | One-feature AUC within tankers | 0.77 | Pilot script | Same score, restricted to tanker hulls | Only 23 tanker controls |
 | Tanker share of shadow group | 97% | Pilot script | Ship type in the GFW records | The groups differ strongly in ship type |
 | Tanker share of comparison group | 15% | Pilot script | Ship type in the GFW records | Same |
