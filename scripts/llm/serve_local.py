@@ -13,12 +13,14 @@ It wraps a small instruct model from Hugging Face (default:
 ``Qwen/Qwen2.5-0.5B-Instruct``, about 1 GB, Apache-2.0, no login required) in
 a minimal ``/v1/chat/completions`` endpoint, so client code never needs to
 know whether it is talking to this or to real vLLM. Needs the ``local-llm``
-extra: ``pip install -e ".[local-llm]"``.
+extra: ``pip install -e ".[local-llm]"``. LOCAL_LLM_MODEL and LOCAL_LLM_PORT
+override the model and the port (default 1235, next to LM Studio's 1234, so
+both can run at once).
 
 Usage:
     python -I scripts/llm/serve_local.py
     # then, in another terminal:
-    VLLM_BASE_URL=http://127.0.0.1:8000/v1 VLLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
+    VLLM_BASE_URL=http://127.0.0.1:1235/v1 VLLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
         python -I scripts/llm/check_vllm.py
 """
 
@@ -33,7 +35,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from transformers import pipeline
 
-DEFAULT_MODEL = os.environ.get("LOCAL_LLM_MODEL", "Qwen/qwen2.5-3b-instruct")
+DEFAULT_MODEL = os.environ.get("LOCAL_LLM_MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
 DEFAULT_PORT = int(os.environ.get("LOCAL_LLM_PORT", "1235"))
 
 app = FastAPI()
