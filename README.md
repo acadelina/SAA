@@ -40,6 +40,20 @@ set -a; . ./.env; set +a
 ```
 The ingestion consumer runs on the host, not as a Compose service. Compose starts only the two stateful services, Redis and PostgreSQL. The consumer is a small synchronous process whose logs are most useful in the terminal, and a host process is easier to restart and inspect while the pipeline is being built. It retries the initial PostgreSQL connection and Redis reads with backoff, uses socket timeouts, and handles SIGTERM by finishing the current record and stopping; unacknowledged messages stay in the Redis pending list for the next start. `CONSUMER_MIN_IDLE_MS` (default 60000) and `CONSUMER_PENDING_WARN_S` (default 300) control stale-entry recovery and the pending-age warning.
 
+Run Simulator v1 (fleet and AIS stream only; see `docs/specs/simulation_rules.md`) to publish simulated AIS messages for the consumer above to pick up:
+```sh
+set -a; . ./.env; set +a
+.venv/bin/python -m shifting_hulls.simulator --seed 2001 --days 30
+```
+`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Only the AIS stream is produced today: the compliance and inspection-result streams, and the daily decision loop, are later milestones.
+
+Once AIS data for a day has reached `clean_ais`, turn it into a logged plan - Week 2's thin vertical slice:
+```sh
+set -a; . ./.env; set +a
+.venv/bin/python -I scripts/pipeline/run_day.py --day 0 --budget 20
+```
+This ranks hulls with the churn-rule baseline (`shifting_hulls.baselines`) and writes the top-K to the new `plans`/`plan_items` tables. It is a crude stand-in for the real feature service and risk scorer, and it skips the feedback loop entirely: no eligibility, cooldown or catch/replacement logic yet. Rerunning the same `--day` is safe; it writes the same plan id and does not duplicate rows.
+
 Integration tests exercise the real PostgreSQL and Redis through an isolated Docker Compose project. They use a unique project name and free host ports (override with `IT_REDIS_PORT` and `IT_POSTGRES_PORT`), apply `sql/001_init.sql`, and remove their containers and volumes when they finish:
 ```sh
 make test-integration

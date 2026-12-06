@@ -1,0 +1,171 @@
+"""AIS stream generation for Simulator v1.
+
+Produces one simulated day of Stream A messages (plan Section 2.2) for every
+hull in a :class:`~shifting_hulls.simulator_fleet.Fleet`, mutating the
+fleet's position and identity state in place. Days must therefore be
+generated in order for one fleet: ``generate_day(fleet, 0, config)``, then
+``generate_day(fleet, 1, config)``, and so on.
+
+What is modelled, all from plan Section 2.2 and
+``docs/specs/simulation_rules.md`` Section 5:
+
+* A simple motion step from each hull's speed and course.
+* MMSI churn, at the measured annual rate for shadow and clean hulls,
+  converted to a per-day probability.
+* Messages drawn from a hull's secondary MMSI when it has one, so that
+  identifier is visibly active at the same time as the primary one.
+* AIS-off gaps (a scheduled message is simply not sent).
+* Occasional impossible position jumps.
+* Missing or placeholder values for ``draft``, ``nav_status`` and ``imo`` at
+  the rates measured on Danish AIS. ``AisMessage`` requires ``nav_status``
+  to be present, so a "missing" reading is represented by AIS code 15, "not
+  defined", which is what a receiver sees for a vessel that is not reporting
+  it, rather than by omitting the field.
+
+Compliance events, inspection feedback and hull adaptation are later
+milestones and are not generated here.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from datetime import UTC, datetime, timedelta
+
+from shifting_hulls.simrng import derive_rng
+from shifting_hulls.simulator_config import SimulatorConfig
+from shifting_hulls.simulator_fleet import Fleet, Hull
+from shifting_hulls.simulator_identities import random_mmsi
+
+#: Day 0 start. Only elapsed simulated time matters; the calendar date is
+#: arbitrary and chosen to postdate the schema's minimum timestamp.
+EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
+
+#: AIS navigational-status code for "not defined (default)".
+NAV_STATUS_NOT_DEFINED = 15
+
+#: Nautical miles per degree of latitude, used to turn speed into a position
+#: step. Longitude is additionally scaled by cos(latitude).
+NM_PER_DEGREE = 60.0
+
+_MIN_COS_LAT = 0.01  # avoids a divide-by-near-zero approaching the poles
+_SECONDS_PER_DAY = 86400
+
+
+def _collect_active_mmsis(fleet: Fleet) -> set[str]:
+    active = {hull.mmsi for hull in fleet.hulls}
+    active.update(
+        hull.secondary_mmsi for hull in fleet.hulls if hull.secondary_mmsi is not None
+    )
+    return active
+
+
+def _apply_churn(
+    hull: Hull,
+    rng: random.Random,
+    config: SimulatorConfig,
+    used_mmsi: set[str],
+) -> None:
+    per_year = (
+        config.shadow_mmsi_churn_per_year
+        if hull.is_shadow
+        else config.clean_mmsi_churn_per_year
+    )
+    if rng.random() < per_year / 365.0:
+        used_mmsi.discard(hull.mmsi)
+        hull.mmsi = random_mmsi(rng, used_mmsi)
+
+
+def _step_position(hull: Hull, rng: random.Random, hours: float) -> None:
+    hull.cog = (hull.cog + rng.uniform(-10.0, 10.0)) % 360.0
+    hull.sog = min(25.0, max(0.0, hull.sog + rng.uniform(-1.0, 1.0)))
+
+    distance_deg = hull.sog / NM_PER_DEGREE * hours
+    heading_rad = math.radians(hull.cog)
+    cos_lat = max(_MIN_COS_LAT, math.cos(math.radians(hull.lat)))
+
+    hull.lat = max(-89.9, min(89.9, hull.lat + distance_deg * math.cos(heading_rad)))
+    new_lon = hull.lon + distance_deg * math.sin(heading_rad) / cos_lat
+    hull.lon = ((new_lon + 180.0) % 360.0) - 180.0
+
+
+def _active_mmsi_for_message(hull: Hull, rng: random.Random) -> str:
+    if hull.secondary_mmsi is not None and rng.random() < 0.5:
+        return hull.secondary_mmsi
+    return hull.mmsi
+
+
+def _message(
+    hull: Hull,
+    ts: datetime,
+    lat: float,
+    lon: float,
+    mmsi: str,
+    rng: random.Random,
+    config: SimulatorConfig,
+) -> dict[str, object]:
+    return {
+        "ts": ts.isoformat(),
+        "mmsi": mmsi,
+        "imo": None if rng.random() < config.imo_missing_rate else hull.imo,
+        "name": hull.name,
+        "flag": hull.flag,
+        "call_sign": hull.call_sign,
+        "lat": lat,
+        "lon": lon,
+        "sog": hull.sog,
+        "cog": hull.cog,
+        "heading": round(hull.cog) % 360,
+        "nav_status": (
+            NAV_STATUS_NOT_DEFINED
+            if rng.random() < config.nav_status_missing_rate
+            else 0
+        ),
+        "draft": None if rng.random() < config.draft_missing_rate else hull.draft,
+        "ship_type": hull.ship_type,
+    }
+
+
+def generate_day(
+    fleet: Fleet, day: int, config: SimulatorConfig | None = None
+) -> list[dict[str, object]]:
+    """Advance every hull in ``fleet`` by one simulated day and return its AIS messages.
+
+    Mutates ``fleet`` in place (current MMSI, position, speed, course), so
+    this must be called once per day, in increasing day order, for a given
+    fleet. Messages are returned sorted by timestamp within each hull but not
+    interleaved across hulls; callers that need one global time order should
+    sort the result.
+    """
+    config = config or SimulatorConfig()
+    used_mmsi = _collect_active_mmsis(fleet)
+    day_start = EPOCH + timedelta(days=day)
+
+    messages: list[dict[str, object]] = []
+    for hull in fleet.hulls:
+        rng = derive_rng(fleet.seed, day, hull.imo)
+        _apply_churn(hull, rng, config, used_mmsi)
+
+        offsets = sorted(
+            rng.uniform(0, _SECONDS_PER_DAY)
+            for _ in range(config.messages_per_hull_per_day)
+        )
+        previous = day_start
+        for offset in offsets:
+            ts = day_start + timedelta(seconds=offset)
+            elapsed_hours = max((ts - previous).total_seconds() / 3600.0, 0.0)
+            previous = ts
+
+            if rng.random() < config.ais_off_prob:
+                continue
+
+            _step_position(hull, rng, elapsed_hours)
+            if rng.random() < config.position_jump_prob:
+                lat, lon = rng.uniform(-90.0, 90.0), rng.uniform(-180.0, 180.0)
+            else:
+                lat, lon = hull.lat, hull.lon
+
+            mmsi = _active_mmsi_for_message(hull, rng)
+            messages.append(_message(hull, ts, lat, lon, mmsi, rng, config))
+
+    return messages
