@@ -1,0 +1,26 @@
+# Default configuration for Simulator v1 (fleet and AIS stream).
+#
+# Every value here matches the SimulatorConfig default of the same name in
+# src/shifting_hulls/simulator_config.py, which is also what you get by
+# omitting --config entirely. Keep this file and that default in sync; it
+# exists so a run's settings can be committed and diffed, not to carry a
+# different value than the code. See docs/specs/simulation_rules.md for
+# where each number comes from.
+
+n_hulls: 1000
+shadow_fraction: 0.05
+
+shadow_tanker_rate: 0.97
+clean_tanker_rate: 0.15
+
+messages_per_hull_per_day: 20
+ais_off_prob: 0.05
+position_jump_prob: 0.01
+
+shadow_mmsi_churn_per_year: 0.65
+clean_mmsi_churn_per_year: 0.18
+concurrent_mmsi_rate: 0.175
+
+draft_missing_rate: 0.28
+nav_status_missing_rate: 0.17
+imo_missing_rate: 0.42

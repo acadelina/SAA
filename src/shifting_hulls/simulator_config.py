@@ -1,0 +1,88 @@
+"""Configuration for Simulator v1: fleet generation and the AIS stream.
+
+Defaults match the notation and calibration sections of
+``docs/specs/simulation_rules.md`` (N = 1000 hulls, 5% shadow at day 0) and
+the measured marginals in Section 2 and Section 5 of the Milestone 2 plan:
+MMSI churn, concurrent MMSIs and the Danish AIS missing-field rates. Only the
+fleet and the AIS stream are configured here. Compliance events, inspection
+feedback, hull adaptation and the signal-strength channels are later
+milestones and are not modelled by this file or by ``simulator_fleet`` /
+``simulator_ais``.
+
+Every field has a default so ``SimulatorConfig()`` alone is a valid
+configuration; a YAML file only needs to list the values it overrides.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+#: Development seeds: prompt tuning, threshold choice, scorer training,
+#: debugging. Never used for a reported result (simulation_rules.md 6.1).
+DEV_SEEDS: tuple[int, ...] = tuple(range(1001, 1006))
+
+#: Evaluation seeds: the main experiment and every reported result, and
+#: nothing else (simulation_rules.md 6.1).
+EVALUATION_SEEDS: tuple[int, ...] = tuple(range(2001, 2011))
+
+
+@dataclass(frozen=True)
+class SimulatorConfig:
+    """Parameters for fleet generation and AIS stream emission.
+
+    Attributes are grouped as they appear in the plan: fleet size and
+    composition, then AIS stream timing and noise, then the measured
+    calibration rates.
+    """
+
+    # Fleet (docs/specs/simulation_rules.md, Notation; plan Section 2.2)
+    n_hulls: int = 1000
+    shadow_fraction: float = 0.05
+
+    # Cohort composition (plan Section 1: pilot cohort is 97% tankers among
+    # shadow hulls and 15% among the detained-only comparison group).
+    shadow_tanker_rate: float = 0.97
+    clean_tanker_rate: float = 0.15
+
+    # AIS stream timing and noise (plan Section 2.2)
+    messages_per_hull_per_day: int = 20
+    ais_off_prob: float = 0.05
+    position_jump_prob: float = 0.01
+
+    # Measured marginals (plan Section 2.1 and 2.3; simulation_rules.md
+    # Section 5). MMSI churn is per vessel-year; the generator converts it to
+    # a daily probability.
+    shadow_mmsi_churn_per_year: float = 0.65
+    clean_mmsi_churn_per_year: float = 0.18
+    concurrent_mmsi_rate: float = 0.175
+
+    # Missing or placeholder AIS fields, measured on one day of Danish AIS
+    # (plan Section 2.1). ``nav_status`` has no real "missing" value in the
+    # schema (it is a required 0-15 code), so the generator uses AIS code 15,
+    # "not defined", as the placeholder for a missing reading.
+    draft_missing_rate: float = 0.28
+    nav_status_missing_rate: float = 0.17
+    imo_missing_rate: float = 0.42
+
+    @property
+    def n_shadow(self) -> int:
+        """Number of shadow hulls at day 0, rounded to the nearest whole hull."""
+        return round(self.n_hulls * self.shadow_fraction)
+
+
+def load_config(path: str | Path | None) -> SimulatorConfig:
+    """Load a ``SimulatorConfig`` from a YAML file, or the defaults if ``path`` is ``None``.
+
+    The YAML file only needs to set the fields it overrides; every field
+    missing from it keeps its ``SimulatorConfig`` default. An empty or
+    missing-but-present file yields the defaults.
+    """
+    if path is None:
+        return SimulatorConfig()
+    raw: Any = yaml.safe_load(Path(path).read_text())
+    data: dict[str, Any] = raw or {}
+    return SimulatorConfig(**data)
