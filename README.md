@@ -40,6 +40,13 @@ set -a; . ./.env; set +a
 ```
 The ingestion consumer runs on the host, not as a Compose service. Compose starts only the two stateful services, Redis and PostgreSQL. The consumer is a small synchronous process whose logs are most useful in the terminal, and a host process is easier to restart and inspect while the pipeline is being built. It retries the initial PostgreSQL connection and Redis reads with backoff, uses socket timeouts, and handles SIGTERM by finishing the current record and stopping; unacknowledged messages stay in the Redis pending list for the next start. `CONSUMER_MIN_IDLE_MS` (default 60000) and `CONSUMER_PENDING_WARN_S` (default 300) control stale-entry recovery and the pending-age warning.
 
+Run Simulator v1 (fleet and AIS stream only; see `docs/specs/simulation_rules.md`) to publish simulated AIS messages for the consumer above to pick up:
+```sh
+set -a; . ./.env; set +a
+.venv/bin/python -m shifting_hulls.simulator --seed 2001 --days 30
+```
+`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Only the AIS stream is produced today: the compliance and inspection-result streams, and the daily decision loop, are later milestones.
+
 Integration tests exercise the real PostgreSQL and Redis through an isolated Docker Compose project. They use a unique project name and free host ports (override with `IT_REDIS_PORT` and `IT_POSTGRES_PORT`), apply `sql/001_init.sql`, and remove their containers and volumes when they finish:
 ```sh
 make test-integration
