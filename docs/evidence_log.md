@@ -1,6 +1,6 @@
 # Evidence log
 
-Every number the Milestone 2 plan relies on, with where it came from and what limits it. Sources are the pilot script, an external source, or "team count, unverified", meaning a figure reported by the team that has not been independently re-checked.
+Every number the Milestone 2 plan relies on, with where it came from and what limits it. Sources are the pilot script, a repo script (committed in this repository, reproducible by anyone from the cited file), an external source, or "team count, unverified", meaning a figure reported by the team that has not been independently re-checked.
 
 | Claim | Value | Source | Measured how | Caveat |
 |---|---|---|---|---|
@@ -28,8 +28,11 @@ Every number the Milestone 2 plan relies on, with where it came from and what li
 | Concurrent MMSIs, self-reported table, comparison | 23 of 149 hulls | Pilot script | Same method | Same table |
 | OpenSanctions vessel count | 21,054 vessels | Team count, unverified | Team query of the maritime dataset, snapshot 15 Nov 2026 | Not re-checked |
 | OpenSanctions shadow-fleet tags | 896 vessels | Team count, unverified | Team query of the maritime dataset, snapshot 15 Nov 2026 | Not re-checked |
-| Danish AIS one day, volume | 16.1 million messages, 3,292 vessels | Team count, unverified | Count of rows and distinct MMSIs, 10 Nov 2026 file | Not re-checked |
-| Danish AIS missing fields | Draught 28%, navigational status 17%, cargo type 83%, IMO 42% | Team count, unverified | Share of records with the field empty, 10 Nov 2026 file | Not re-checked; one day only |
+| Danish AIS one day, volume | 17,350,107 messages, 3,304 vessels | Repo script | `scripts/analysis/measure_danish_ais_noise.py` on the real day file `aisdk-2025-02-26.csv` | The plan's prose names "10 Nov 2026," which is not a file that exists; the provider's archive only goes up to 26 Feb 2025 as of this run, so the latest real day was used instead. Close to the earlier unverified count (16.1M / 3,292), which this replaces |
+| Danish AIS missing fields | All records: draught 26.0%, navigational status 14.8%, cargo type 84.6%, IMO 41.2%. Restricted to Class A/B vessel reports only: 20.7%, 8.7%, 83.6%, 37.1% | Repo script | Same script and file; draught/cargo type missing means the CSV field is blank, navigational status missing means "Unknown value", IMO missing means the literal string "Unknown" | Close to the earlier unverified count (28%, 17%, 83%, 42%), which this replaces; one day only, and the two bases (all records vs. vessel-only) are not interchangeable - base stations and aids to navigation never carry these fields |
+| Danish AIS no-position-fix rate | 0.63% of vessel rows | Repo script | Same script and file; latitude 91 (paired with longitude 0 in this file) is AIS's own "no position fix" sentinel, not a real position | New measurement; not in the plan's original claims. Naively treating latitude 91 as real briefly produced bogus multi-million-knot "jumps" on every transition in and out of it - excluded before computing gaps or jumps |
+| Danish AIS gap rate | 0.039% of consecutive same-MMSI vessel reports are more than 15 minutes apart | Repo script | Same script and file | The 15-minute threshold is this project's choice, not a measured value - the plan does not pin one down |
+| Danish AIS position jump rate | 0.117% of consecutive same-MMSI vessel reports imply a speed above 60 knots | Repo script | Same script and file; implied speed is great-circle distance divided by elapsed time | The 60-knot threshold is this project's choice ("clearly impossible for a ship"), not a measured physical bound |
 | Danish shadow-tagged hulls per day | 11 to 19 per day | Team count, unverified | Hulls linked by IMO to a shadow tag | Not re-checked |
 | Danish shadow-tagged hulls over two days | 28 hulls | Team count, unverified | Days 5 and 10 Nov 2026 combined | Not re-checked; days do not add to the daily range exactly |
 | NOAA pilot day IMO matches | 203 hulls | Pilot script | IMO join between the NOAA file and OpenSanctions, 1 Jan 2023 | One day only |
