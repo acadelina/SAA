@@ -45,6 +45,8 @@ Integration tests exercise the real PostgreSQL and Redis through an isolated Doc
 make test-integration
 ```
 
+Every pull request runs `make install`, `make lint`, `make test` and `make test-integration` in CI (`.github/workflows/ci.yml`), so a red check means one of those failed on a clean machine.
+
 The churn backtest in `docs/backtest/` needs two external exports and a Global Fishing Watch token, all of which stay out of the repository. Its unit tests run as part of `make test` and need neither. See [docs/backtest/data_access.md](docs/backtest/data_access.md) for the setup; once the data is in place:
 ```sh
 python -I scripts/backtest/run.py cohort --data-dir data/opensanctions
