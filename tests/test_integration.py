@@ -19,15 +19,18 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
 import pytest
 import redis
 
+from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.consumer import RedisStreamSource, process_message, run_consumer
 from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
+from shifting_hulls.plans import write_plan
 from shifting_hulls.stores import PostgresStore
 from tests.test_schemas import ais_payload, compliance_payload
 
@@ -243,7 +246,7 @@ def db(services: Services) -> Iterator[psycopg.Connection]:
     connection = psycopg.connect(services.postgres_dsn, autocommit=True)
     connection.execute(
         "TRUNCATE raw_messages, clean_ais, clean_compliance, "
-        "clean_results, quarantine"
+        "clean_results, quarantine, plan_items, plans"
     )
     try:
         yield connection
@@ -573,3 +576,68 @@ def test_conflicting_duplicate_returns_a_rejection(
 
     assert isinstance(result, Rejection)
     assert result.reason == "conflicting duplicate"
+
+
+def test_rank_by_churn_counts_distinct_mmsi_before_the_cutoff(
+    services: Services,
+    redis_client: redis.Redis,
+    store: PostgresStore,
+    db: psycopg.Connection,
+) -> None:
+    # Hull A: two distinct MMSIs before the cutoff, a third one after it.
+    _add(redis_client, "ais", ais_payload(imo=9319703, mmsi=273456780, ts="2026-01-01T00:00:00Z"))
+    _add(redis_client, "ais", ais_payload(imo=9319703, mmsi=273456781, ts="2026-01-01T01:00:00Z"))
+    _add(redis_client, "ais", ais_payload(imo=9319703, mmsi=273456782, ts="2026-01-02T00:00:00Z"))
+    # Hull B: one MMSI before the cutoff.
+    _add(redis_client, "ais", ais_payload(imo=9074028, mmsi=273456790, ts="2026-01-01T00:00:00Z"))
+    # No IMO: excluded from the ranking entirely, not just uncounted.
+    _add(redis_client, "ais", ais_payload(imo=None, mmsi=273456799, ts="2026-01-01T00:00:00Z"))
+
+    source = RedisStreamSource(services.redis_url, group="g-churn", consumer="c1")
+    try:
+        processed = run_consumer(
+            source,
+            store,
+            streams=("ais",),
+            block_ms=100,
+            count=10,
+            max_batches=1,
+            min_idle_ms=0,
+        )
+    finally:
+        source.close()
+    assert processed == 5
+
+    ranked = rank_by_churn(db, before=datetime(2026, 1, 2, tzinfo=UTC))
+
+    assert [(hull.imo, hull.score) for hull in ranked] == [
+        ("9319703", 2.0),
+        ("9074028", 1.0),
+    ]
+
+
+def test_write_plan_is_idempotent_and_respects_the_budget(
+    services: Services,
+    db: psycopg.Connection,
+) -> None:
+    ranked = [RankedHull(imo=f"930000{i}", score=float(5 - i)) for i in range(4)]
+
+    plan_id = write_plan(db, day=3, method="churn_rule", budget=2, ranked=ranked)
+    assert plan_id == "p-0003-churn_rule"
+
+    plan_row = db.execute(
+        "SELECT day, method, budget FROM plans WHERE plan_id = %s", (plan_id,)
+    ).fetchone()
+    assert plan_row == (3, "churn_rule", 2)
+
+    items = db.execute(
+        "SELECT rank, imo, score FROM plan_items WHERE plan_id = %s ORDER BY rank",
+        (plan_id,),
+    ).fetchall()
+    assert items == [(1, ranked[0].imo, 5.0), (2, ranked[1].imo, 4.0)]
+
+    # Rerunning the same day and method must not create a second plan or
+    # duplicate items, so the day-runner script is safe to retry.
+    write_plan(db, day=3, method="churn_rule", budget=2, ranked=ranked)
+    assert db.execute("SELECT count(*) FROM plans").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM plan_items").fetchone()[0] == 2

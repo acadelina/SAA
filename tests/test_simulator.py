@@ -1,0 +1,249 @@
+"""Tests for Simulator v1: fleet generation and the AIS stream.
+
+Statistical assertions use wide tolerance bands. Every run here is fully
+deterministic given its seed (see ``shifting_hulls.simrng``), so a test
+never flakes from one run to the next; the bands only guard against a future
+change to the generators drifting far from the calibration targets in
+``docs/specs/simulation_rules.md``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+import yaml
+
+from shifting_hulls.schemas import AisMessage, is_valid_imo
+from shifting_hulls.simulator import RedisStreamPublisher, publish_messages, simulate_days
+from shifting_hulls.simulator_ais import generate_day
+from shifting_hulls.simulator_config import SimulatorConfig, load_config
+from shifting_hulls.simulator_fleet import generate_fleet
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_generate_fleet_is_deterministic_given_a_seed() -> None:
+    config = SimulatorConfig(n_hulls=200)
+    first = generate_fleet(2001, config)
+    second = generate_fleet(2001, config)
+
+    assert [(h.imo, h.mmsi, h.name, h.lat, h.lon) for h in first.hulls] == [
+        (h.imo, h.mmsi, h.name, h.lat, h.lon) for h in second.hulls
+    ]
+
+
+def test_generate_fleet_uses_a_different_seed_differently() -> None:
+    config = SimulatorConfig(n_hulls=200)
+    first = generate_fleet(2001, config)
+    second = generate_fleet(2002, config)
+
+    assert [h.imo for h in first.hulls] != [h.imo for h in second.hulls]
+
+
+def test_generate_fleet_shadow_count_and_identity_validity() -> None:
+    config = SimulatorConfig(n_hulls=1000, shadow_fraction=0.05)
+    fleet = generate_fleet(2001, config)
+
+    assert len(fleet.hulls) == 1000
+    assert sum(h.is_shadow for h in fleet.hulls) == 50
+
+    imos = [h.imo for h in fleet.hulls]
+    mmsis = [h.mmsi for h in fleet.hulls]
+    assert len(set(imos)) == len(imos)
+    assert len(set(mmsis)) == len(mmsis)
+    assert all(is_valid_imo(imo) for imo in imos)
+    assert all(len(mmsi) == 9 and mmsi.isdigit() for mmsi in mmsis)
+
+
+def test_generate_fleet_biases_shadow_hulls_toward_tankers() -> None:
+    config = SimulatorConfig(
+        n_hulls=2000, shadow_fraction=0.5, shadow_tanker_rate=0.97, clean_tanker_rate=0.15
+    )
+    fleet = generate_fleet(2001, config)
+
+    def tanker_share(is_shadow: bool) -> float:
+        group = [h for h in fleet.hulls if h.is_shadow is is_shadow]
+        tankers = sum(1 for h in group if 80 <= h.ship_type <= 89)
+        return tankers / len(group)
+
+    shadow_share = tanker_share(True)
+    clean_share = tanker_share(False)
+    assert shadow_share > 0.9
+    assert clean_share < 0.25
+    assert shadow_share > clean_share
+
+
+def test_generate_fleet_concurrent_mmsi_rate_is_near_target() -> None:
+    config = SimulatorConfig(n_hulls=3000, concurrent_mmsi_rate=0.175)
+    fleet = generate_fleet(2001, config)
+
+    concurrent = sum(1 for h in fleet.hulls if h.secondary_mmsi is not None)
+    rate = concurrent / len(fleet.hulls)
+    assert 0.12 <= rate <= 0.23
+
+
+def test_generate_day_messages_validate_against_the_ais_schema() -> None:
+    config = SimulatorConfig(n_hulls=100, messages_per_hull_per_day=8)
+    fleet = generate_fleet(2001, config)
+
+    for day in range(3):
+        messages = generate_day(fleet, day, config)
+        assert messages
+        for message in messages:
+            AisMessage.model_validate(message)
+
+
+def test_generate_day_is_deterministic_for_the_same_seed_and_day() -> None:
+    config = SimulatorConfig(n_hulls=50, messages_per_hull_per_day=6)
+    first = generate_day(generate_fleet(2001, config), 0, config)
+    second = generate_day(generate_fleet(2001, config), 0, config)
+    assert first == second
+
+
+def test_generate_day_moves_positions_between_days() -> None:
+    config = SimulatorConfig(n_hulls=20, messages_per_hull_per_day=4, ais_off_prob=0.0)
+    fleet = generate_fleet(2001, config)
+    day0_positions = [(h.lat, h.lon) for h in fleet.hulls]
+    generate_day(fleet, 0, config)
+    generate_day(fleet, 1, config)
+    day2_positions = [(h.lat, h.lon) for h in fleet.hulls]
+
+    assert day0_positions != day2_positions
+
+
+def test_ais_off_prob_controls_message_count() -> None:
+    config_always_off = SimulatorConfig(n_hulls=10, messages_per_hull_per_day=5, ais_off_prob=1.0)
+    config_never_off = SimulatorConfig(n_hulls=10, messages_per_hull_per_day=5, ais_off_prob=0.0)
+
+    assert generate_day(generate_fleet(2001, config_always_off), 0, config_always_off) == []
+    always_on = generate_day(generate_fleet(2001, config_never_off), 0, config_never_off)
+    assert len(always_on) == 10 * 5
+
+
+def test_mmsi_churn_rate_is_higher_for_shadow_than_clean_hulls() -> None:
+    config = SimulatorConfig(
+        n_hulls=60,
+        shadow_fraction=0.5,
+        messages_per_hull_per_day=0,
+        shadow_mmsi_churn_per_year=0.65,
+        clean_mmsi_churn_per_year=0.18,
+    )
+    fleet = generate_fleet(2001, config)
+    shadow_hulls = [h for h in fleet.hulls if h.is_shadow]
+    clean_hulls = [h for h in fleet.hulls if not h.is_shadow]
+
+    days = 800
+    shadow_changes = 0
+    clean_changes = 0
+    for day in range(days):
+        before = {h.imo: h.mmsi for h in fleet.hulls}
+        generate_day(fleet, day, config)
+        for hull in shadow_hulls:
+            if hull.mmsi != before[hull.imo]:
+                shadow_changes += 1
+        for hull in clean_hulls:
+            if hull.mmsi != before[hull.imo]:
+                clean_changes += 1
+
+    shadow_rate = shadow_changes / (len(shadow_hulls) * days) * 365
+    clean_rate = clean_changes / (len(clean_hulls) * days) * 365
+
+    assert 0.3 <= shadow_rate <= 1.1
+    assert 0.05 <= clean_rate <= 0.4
+    assert shadow_rate > clean_rate
+
+
+def test_missing_field_rates_are_near_their_configured_targets() -> None:
+    config = SimulatorConfig(
+        n_hulls=300,
+        messages_per_hull_per_day=10,
+        draft_missing_rate=0.28,
+        nav_status_missing_rate=0.17,
+        imo_missing_rate=0.42,
+    )
+    fleet = generate_fleet(2001, config)
+    messages = generate_day(fleet, 0, config)
+    total = len(messages)
+
+    draft_missing = sum(1 for m in messages if m["draft"] is None) / total
+    nav_status_missing = sum(1 for m in messages if m["nav_status"] == 15) / total
+    imo_missing = sum(1 for m in messages if m["imo"] is None) / total
+
+    assert math.isclose(draft_missing, 0.28, abs_tol=0.06)
+    assert math.isclose(nav_status_missing, 0.17, abs_tol=0.06)
+    assert math.isclose(imo_missing, 0.42, abs_tol=0.06)
+
+
+def test_heading_and_cog_stay_within_the_schema_bounds() -> None:
+    config = SimulatorConfig(n_hulls=50, messages_per_hull_per_day=10)
+    fleet = generate_fleet(2001, config)
+    for day in range(5):
+        for message in generate_day(fleet, day, config):
+            heading = message["heading"]
+            assert heading == 511 or 0 <= heading <= 359
+            assert 0 <= message["cog"] < 360
+            assert -90 <= message["lat"] <= 90
+            assert -180 <= message["lon"] <= 180
+
+
+class FakePublisher:
+    """Records every xadd call instead of talking to Redis."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, str]]] = []
+
+    def xadd(self, name: str, fields: dict[str, str]) -> object:
+        self.calls.append((name, dict(fields)))
+        return f"{len(self.calls)}-0"
+
+
+def test_publish_messages_uses_the_consumer_envelope() -> None:
+    publisher = FakePublisher()
+    messages = [{"mmsi": "273456780"}, {"mmsi": "273456781"}]
+
+    count = publish_messages(publisher, "ais", messages)
+
+    assert count == 2
+    assert [name for name, _ in publisher.calls] == ["ais", "ais"]
+    assert set(publisher.calls[0][1]) == {"data"}
+    assert json.loads(publisher.calls[0][1]["data"]) == {"mmsi": "273456780"}
+
+
+def test_simulate_days_yields_one_entry_per_day_in_order() -> None:
+    config = SimulatorConfig(n_hulls=10, messages_per_hull_per_day=2)
+    days = list(simulate_days(2001, config, 4))
+    assert [day for day, _ in days] == [0, 1, 2, 3]
+    assert all(messages for _, messages in days)
+
+
+def test_redis_stream_publisher_satisfies_the_protocol() -> None:
+    # xadd is never called here; this only checks RedisStreamPublisher is
+    # constructible without a live connection (redis-py connects lazily).
+    publisher = RedisStreamPublisher("redis://127.0.0.1:6/0")
+    assert hasattr(publisher, "xadd")
+    publisher.close()
+
+
+def test_load_config_defaults_and_overrides(tmp_path: Path) -> None:
+    assert load_config(None) == SimulatorConfig()
+
+    override = tmp_path / "custom.yaml"
+    override.write_text(yaml.safe_dump({"n_hulls": 10, "shadow_fraction": 0.1}))
+    config = load_config(override)
+    assert config.n_hulls == 10
+    assert config.shadow_fraction == 0.1
+    assert config.messages_per_hull_per_day == SimulatorConfig().messages_per_hull_per_day
+
+
+def test_committed_default_config_matches_the_code_defaults() -> None:
+    path = REPO_ROOT / "config" / "simulator.yaml"
+    assert load_config(path) == SimulatorConfig()
+
+
+@pytest.mark.parametrize("n_hulls", [1, 2, 1000])
+def test_n_shadow_rounds_sensibly(n_hulls: int) -> None:
+    config = SimulatorConfig(n_hulls=n_hulls, shadow_fraction=0.05)
+    assert 0 <= config.n_shadow <= n_hulls
