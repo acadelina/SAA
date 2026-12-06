@@ -1,0 +1,186 @@
+"""Measures real-world AIS noise from a Danish Maritime Authority day file.
+
+Backs the "Start measuring noise on Danish AIS" item in Week 1 of the
+Milestone 2 plan with a reproducible script, replacing the unverified team
+counts in docs/evidence_log.md. The day file itself is never committed (CSV
+and ZIP both land under data/, which .gitignore excludes); only this script
+and the numbers it prints are meant to be.
+
+Download one day's file before running this (one day is ~550-600 MB zipped,
+~3 GB unzipped). Real daily files only exist as far as the provider has
+published; at the time this script was written the most recent was
+2025-02-26, not the "10 Nov 2026" the plan's prose names - that date was a
+placeholder, not a real file. List what is actually available first:
+
+    curl "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com/?list-type=2&prefix=2025" \
+        | grep -o '<Key>[^<]*</Key>'
+
+then download and unzip the latest:
+
+    curl -o data/danish_ais/aisdk-<date>.zip \
+        "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com/<year>/aisdk-<date>.zip"
+    unzip data/danish_ais/aisdk-<date>.zip -d data/danish_ais/
+
+Usage:
+    python -I scripts/analysis/measure_danish_ais_noise.py data/danish_ais/aisdk-2025-02-26.csv
+
+What is measured, and the definitions used (the plan does not pin these
+down, so they are fixed here rather than left implicit):
+
+* Missing fields. Draught and Cargo type are missing when the CSV field is
+  blank; Navigational status is missing when it reads "Unknown value"; IMO
+  is missing when it is the literal string "Unknown". Reported twice: over
+  every record, and restricted to Class A/B vessel reports, since base
+  stations, AtoN and SAR aircraft structurally never carry these fields and
+  would inflate the rate without being a vessel-reporting problem.
+* AIS gap. More than 15 minutes between two consecutive messages from the
+  same MMSI (chosen as several times a typical Class A reporting interval,
+  not a measured threshold).
+* Position jump. Consecutive messages from the same MMSI whose implied
+  speed (great-circle distance divided by elapsed time) exceeds 60 knots -
+  well above the AIS SOG field's own maximum of 102.2, chosen as "clearly
+  impossible for a ship," not a tight physical bound. Latitude 91 (AIS's own
+  "no position fix" sentinel, found in this file paired with longitude 0) is
+  excluded first: treating it as a real position turned every transition in
+  and out of it into a bogus multi-million-knot "jump."
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+import sys
+from dataclasses import dataclass
+from datetime import datetime
+
+GAP_THRESHOLD_MINUTES = 15.0
+JUMP_SPEED_THRESHOLD_KNOTS = 60.0
+EARTH_RADIUS_KM = 6371.0
+KM_PER_NM = 1.852
+
+VESSEL_TYPES = {"Class A", "Class B"}
+
+
+@dataclass
+class _Track:
+    last_ts: datetime
+    last_lat: float
+    last_lon: float
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    return 2 * EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
+
+
+def measure(path: str) -> dict[str, object]:
+    total = 0
+    vessel_rows = 0
+    missing = {"draught": 0, "nav_status": 0, "cargo_type": 0, "imo": 0}
+    missing_vessel = {"draught": 0, "nav_status": 0, "cargo_type": 0, "imo": 0}
+    mmsis: set[str] = set()
+    gap_count = 0
+    jump_count = 0
+    no_fix_count = 0
+    tracks: dict[str, _Track] = {}
+
+    with open(path, newline="", encoding="utf-8", errors="replace") as handle:
+        reader = csv.DictReader(handle)
+        # The published header starts with "# Timestamp"; the comment marker
+        # is part of the file format, not a real part of the column name.
+        if reader.fieldnames:
+            reader.fieldnames = [
+                name.lstrip("#").strip() for name in reader.fieldnames
+            ]
+        for row in reader:
+            total += 1
+            mmsi = row["MMSI"]
+            mmsis.add(mmsi)
+            is_vessel = row["Type of mobile"] in VESSEL_TYPES
+
+            if row["Draught"] == "":
+                missing["draught"] += 1
+                if is_vessel:
+                    missing_vessel["draught"] += 1
+            if row["Navigational status"] == "Unknown value":
+                missing["nav_status"] += 1
+                if is_vessel:
+                    missing_vessel["nav_status"] += 1
+            if row["Cargo type"] == "":
+                missing["cargo_type"] += 1
+                if is_vessel:
+                    missing_vessel["cargo_type"] += 1
+            if row["IMO"] == "Unknown":
+                missing["imo"] += 1
+                if is_vessel:
+                    missing_vessel["imo"] += 1
+            if is_vessel:
+                vessel_rows += 1
+
+            if not is_vessel:
+                continue
+            try:
+                lat, lon = float(row["Latitude"]), float(row["Longitude"])
+                ts = datetime.strptime(row["Timestamp"], "%d/%m/%Y %H:%M:%S")
+            except ValueError:
+                continue
+
+            # lat = 91 (sometimes paired with lon = 0) is AIS's own "no
+            # position fix" sentinel, not a real position. Treating it as
+            # real created a bogus "jump" on every transition in and out of
+            # it (a 1-second gap to/from 91 degrees north looks like
+            # millions of knots): skip it instead of tracking or comparing
+            # against it, leaving the last known good position in place for
+            # whenever a real fix returns.
+            if lat > 90 or lat < -90:
+                no_fix_count += 1
+                continue
+
+            previous = tracks.get(mmsi)
+            if previous is not None:
+                elapsed_minutes = (ts - previous.last_ts).total_seconds() / 60.0
+                if 0 < elapsed_minutes <= GAP_THRESHOLD_MINUTES * 24:
+                    if elapsed_minutes > GAP_THRESHOLD_MINUTES:
+                        gap_count += 1
+                    distance_km = _haversine_km(
+                        previous.last_lat, previous.last_lon, lat, lon
+                    )
+                    implied_knots = distance_km / KM_PER_NM / (elapsed_minutes / 60.0)
+                    if implied_knots > JUMP_SPEED_THRESHOLD_KNOTS:
+                        jump_count += 1
+            tracks[mmsi] = _Track(last_ts=ts, last_lat=lat, last_lon=lon)
+
+    def rate(count: int, denominator: int) -> float:
+        return count / denominator if denominator else float("nan")
+
+    return {
+        "file": path,
+        "total_messages": total,
+        "distinct_mmsi": len(mmsis),
+        "vessel_rows": vessel_rows,
+        "missing_rate_all": {k: rate(v, total) for k, v in missing.items()},
+        "missing_rate_vessel_only": {
+            k: rate(v, vessel_rows) for k, v in missing_vessel.items()
+        },
+        "no_fix_count": no_fix_count,
+        "no_fix_rate_per_vessel_row": rate(no_fix_count, vessel_rows),
+        "ais_gap_count": gap_count,
+        "ais_gap_rate_per_vessel_row": rate(gap_count, vessel_rows),
+        "position_jump_count": jump_count,
+        "position_jump_rate_per_vessel_row": rate(jump_count, vessel_rows),
+    }
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit(f"usage: {sys.argv[0]} <path-to-csv>")
+    result = measure(sys.argv[1])
+    for key, value in result.items():
+        print(f"{key}: {value}")
+
+
+if __name__ == "__main__":
+    main()

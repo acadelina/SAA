@@ -70,9 +70,33 @@ CREATE TABLE IF NOT EXISTS quarantine (
     PRIMARY KEY (stream, message_id)
 );
 
+-- One row per daily decision. method identifies which ranker produced it
+-- (e.g. 'churn_rule' for the crude Week 2 scorer, later 'scorer' or 'agent').
+-- There is no feedback or eligibility filtering yet: the plan validator,
+-- cooldown and catch/replacement rules are later milestones
+-- (docs/specs/simulation_rules.md).
+CREATE TABLE IF NOT EXISTS plans (
+    plan_id TEXT PRIMARY KEY,
+    day INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    budget INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS plan_items (
+    plan_id TEXT NOT NULL REFERENCES plans (plan_id),
+    rank INTEGER NOT NULL,
+    imo TEXT NOT NULL,
+    score DOUBLE PRECISION,
+    reason TEXT,
+    PRIMARY KEY (plan_id, imo)
+);
+
 CREATE INDEX IF NOT EXISTS raw_messages_received_at_idx ON raw_messages (received_at);
 CREATE INDEX IF NOT EXISTS clean_ais_mmsi_ts_idx ON clean_ais (mmsi, ts);
 CREATE INDEX IF NOT EXISTS clean_ais_imo_idx ON clean_ais (imo);
 CREATE INDEX IF NOT EXISTS clean_compliance_imo_idx ON clean_compliance (imo);
 CREATE INDEX IF NOT EXISTS clean_compliance_publish_time_idx ON clean_compliance (publish_time);
 CREATE INDEX IF NOT EXISTS clean_results_day_idx ON clean_results (day);
+CREATE INDEX IF NOT EXISTS plans_day_idx ON plans (day);
+CREATE INDEX IF NOT EXISTS plan_items_plan_id_idx ON plan_items (plan_id);

@@ -1,0 +1,185 @@
+"""Tool-calling smoke test for candidate LLMs (plan Section 3.2, Week 2 check).
+
+The plan's agent tools are ``get_shortlist``, ``get_timeline``, ``get_events``,
+``resolve_identity`` and ``submit_inspection_plan``. This exercises two of
+them end to end - a simple read call and a structured, budget-constrained
+write call - against a real OpenAI-compatible endpoint, and checks whether
+the model's tool call is well-formed rather than just reading the model's
+prose and guessing.
+
+This is **not** a test of the real candidate models (Qwen3-14B / Ministral 3
+14B per plan Section 4). It runs against whatever is configured in
+VLLM_BASE_URL/VLLM_MODEL - during development, that is the free local
+stand-ins (see README "Local LLM"), which are far smaller. Treat a pass here
+as "the harness works and tool-calling is at least possible at this size,"
+not as the model choice itself. Rerun this unchanged once a real candidate
+is reachable.
+
+Usage:
+    VLLM_MODEL=qwen2.5-3b-instruct python -I scripts/llm/test_tool_calling.py
+    VLLM_MODEL=qwen_qwen3.5-4b VLLM_REASONING_EFFORT=none \
+        python -I scripts/llm/test_tool_calling.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from typing import Any
+
+from openai import OpenAI
+
+BUDGET = 3
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_shortlist",
+            "description": "Return the top-m hulls by risk score, highest risk first.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "m": {"type": "integer", "description": "How many hulls to return."}
+                },
+                "required": ["m"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_inspection_plan",
+            "description": (
+                "Submit today's inspection plan: exactly k hulls, each with one reason."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "hulls": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "imo": {"type": "string"},
+                                "reason": {"type": "string"},
+                            },
+                            "required": ["imo", "reason"],
+                        },
+                    }
+                },
+                "required": ["hulls"],
+            },
+        },
+    },
+]
+
+FAKE_SHORTLIST = [
+    {"imo": "9300001", "score": 0.91},
+    {"imo": "9300002", "score": 0.85},
+    {"imo": "9300003", "score": 0.72},
+    {"imo": "9300004", "score": 0.55},
+    {"imo": "9300005", "score": 0.31},
+]
+
+
+def _tool_call(response: Any) -> Any | None:
+    message = response.choices[0].message
+    calls = message.tool_calls or []
+    return calls[0] if calls else None
+
+
+def run(client: OpenAI, model: str, extra_body: dict[str, Any]) -> bool:
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": (
+                f"You are a port-state-control inspection planner. Today's budget "
+                f"is K={BUDGET} hulls."
+            ),
+        },
+        {
+            "role": "user",
+            "content": "Call get_shortlist to see the top 5 candidate hulls before deciding.",
+        },
+    ]
+    response = client.chat.completions.create(
+        model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
+    )
+    call = _tool_call(response)
+    if call is None or call.function.name != "get_shortlist":
+        print(f"FAIL [{model}]: step 1 did not call get_shortlist (got {call})")
+        return False
+    print(f"  step 1 OK: called get_shortlist with {call.function.arguments}")
+
+    messages.append(
+        {"role": "assistant", "content": None, "tool_calls": [call.model_dump()]}
+    )
+    messages.append(
+        {
+            "role": "tool",
+            "tool_call_id": call.id,
+            "content": json.dumps(FAKE_SHORTLIST),
+        }
+    )
+    messages.append(
+        {
+            "role": "user",
+            "content": (
+                f"Submit your inspection plan for exactly {BUDGET} hulls from that "
+                "shortlist, each with a one-sentence reason, using submit_inspection_plan."
+            ),
+        }
+    )
+    response = client.chat.completions.create(
+        model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
+    )
+    call = _tool_call(response)
+    if call is None or call.function.name != "submit_inspection_plan":
+        print(f"FAIL [{model}]: step 2 did not call submit_inspection_plan (got {call})")
+        return False
+
+    try:
+        args = json.loads(call.function.arguments)
+        hulls = args["hulls"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        print(f"FAIL [{model}]: step 2 arguments were not well-formed: {exc}")
+        return False
+
+    known_imos = {h["imo"] for h in FAKE_SHORTLIST}
+    if len(hulls) != BUDGET:
+        print(f"FAIL [{model}]: asked for {BUDGET} hulls, got {len(hulls)}")
+        return False
+    if not all(isinstance(h, dict) and h.get("imo") in known_imos for h in hulls):
+        print(f"FAIL [{model}]: plan references hulls outside the shortlist: {hulls}")
+        return False
+    if not all(h.get("reason") for h in hulls):
+        print(f"FAIL [{model}]: at least one hull has no reason: {hulls}")
+        return False
+
+    print(f"  step 2 OK: submitted {len(hulls)} hulls, each from the shortlist, each reasoned")
+    print(f"PASS [{model}]")
+    return True
+
+
+def main() -> None:
+    base_url = os.environ.get("VLLM_BASE_URL")
+    model = os.environ.get("VLLM_MODEL")
+    api_key = os.environ.get("VLLM_API_KEY", "not-needed-unless-the-server-requires-one")
+    reasoning_effort = os.environ.get("VLLM_REASONING_EFFORT")
+    if not base_url or not model:
+        print("VLLM_BASE_URL and VLLM_MODEL must both be set", file=sys.stderr)
+        raise SystemExit(2)
+
+    extra_body: dict[str, Any] = {}
+    if reasoning_effort:
+        extra_body["reasoning_effort"] = reasoning_effort
+
+    client = OpenAI(base_url=base_url, api_key=api_key)
+    passed = run(client, model, extra_body)
+    raise SystemExit(0 if passed else 1)
+
+
+if __name__ == "__main__":
+    main()
