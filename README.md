@@ -108,3 +108,10 @@ Two things worth knowing from that measurement:
 VLLM_BASE_URL=http://127.0.0.1:8000/v1 VLLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
     .venv/bin/python -I scripts/llm/check_vllm.py
 ```
+
+**Tool-calling check** (plan Section 3.2's agent tools - Week 2's "test candidate LLMs on sample tool calls"). Exercises `get_shortlist` then `submit_inspection_plan` end to end and checks the model called the right tool with well-formed, budget-respecting arguments:
+```sh
+VLLM_BASE_URL=http://127.0.0.1:1235/v1 VLLM_MODEL=qwen2.5-3b-instruct \
+    .venv/bin/python -I scripts/llm/test_tool_calling.py
+```
+This passes on both free stand-ins currently available, which only shows the harness works and tool-calling is possible at 3-4B - not that either is good enough as the real agent's model. Rerun it unchanged once a real candidate (Qwen3-14B / Ministral 3 14B) is reachable; see `docs/status.md` for where that choice currently stands.
