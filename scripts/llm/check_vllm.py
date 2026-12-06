@@ -15,7 +15,8 @@ Usage:
 Reads VLLM_BASE_URL, VLLM_MODEL and VLLM_API_KEY from the environment
 (see .env.example). Exits non-zero if the endpoint cannot be reached, or if
 it answers with no text or runs out of tokens before finishing
-(``finish_reason == "length"``). VLLM_CHECK_MAX_TOKENS sets the token budget
+(``finish_reason == "length"``), or if the reply is anything other than the
+one word asked for. VLLM_CHECK_MAX_TOKENS sets the token budget
 (default 1024, enough for a thinking model to reason and then answer).
 
 Some local "thinking" models (e.g. Qwen3.5 served through LM Studio) emit a
@@ -29,15 +30,26 @@ plain vLLM ignores the field if the model has no such mode.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from typing import Any
 
 from openai import APIConnectionError, APIStatusError, OpenAI
 
-PROMPT = "Reply with exactly one word: ready."
+EXPECTED_WORD = "ready"
+PROMPT = f"Reply with exactly one word: {EXPECTED_WORD}."
 # Thinking models spend their budget on reasoning first: Qwen3 used about
 # 190 tokens before a one-word reply, so 16 tokens always truncated.
 DEFAULT_MAX_TOKENS = 1024
+
+# Some servers return the reasoning inline as <think>...</think> before the
+# reply instead of in a separate field.
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+
+def reply_words(content: str) -> list[str]:
+    """The reply's words, lower-cased, without thinking blocks or punctuation."""
+    return re.findall(r"[a-z]+", _THINK_BLOCK.sub(" ", content).lower())
 
 
 def check_answer(content: str | None, finish_reason: str | None) -> str | None:
@@ -46,6 +58,11 @@ def check_answer(content: str | None, finish_reason: str | None) -> str | None:
         return f"the reply was cut off by the token budget (finish_reason={finish_reason!r})"
     if not content or not content.strip():
         return f"the reply had no text (finish_reason={finish_reason!r})"
+    words = reply_words(content)
+    if not words:
+        return "the reply had no text outside its thinking block"
+    if words != [EXPECTED_WORD]:
+        return f"expected exactly the word {EXPECTED_WORD!r}, got {' '.join(words)!r}"
     return None
 
 

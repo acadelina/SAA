@@ -32,8 +32,34 @@ def test_empty_reply_fails(content: str | None) -> None:
     assert check_vllm.check_answer(content, "stop") is not None
 
 
-def test_finished_reply_with_text_passes() -> None:
-    assert check_vllm.check_answer("ready", "stop") is None
+@pytest.mark.parametrize(
+    "content",
+    [
+        "ready",
+        "Ready.",
+        "  READY!\n",
+        "**Ready**",
+        '"ready"',
+        "<think>\nThe user wants one word.\n</think>\n\nReady.",
+    ],
+)
+def test_the_expected_word_passes(content: str) -> None:
+    assert check_vllm.check_answer(content, "stop") is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "I cannot help with that.",
+        "I am ready",
+        "Ready, set, go",
+        "steady",
+        "<think>ready</think>",
+        "<think>ready</think> not yet",
+    ],
+)
+def test_anything_but_the_expected_word_fails(content: str) -> None:
+    assert check_vllm.check_answer(content, "stop") is not None
 
 
 class _FakeCompletions:
@@ -90,3 +116,8 @@ def test_main_reads_the_token_budget_from_the_environment(
     monkeypatch.setenv("VLLM_CHECK_MAX_TOKENS", "32")
     assert check_vllm.main() == 0
     assert completions.kwargs["max_tokens"] == 32
+
+
+def test_main_exits_non_zero_on_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    code, _ = _run_main(monkeypatch, "I cannot help with that.", "stop")
+    assert code == 1
