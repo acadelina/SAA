@@ -13,8 +13,10 @@ Usage:
     python -I scripts/llm/check_vllm.py
 
 Reads VLLM_BASE_URL, VLLM_MODEL and VLLM_API_KEY from the environment
-(see .env.example). Exits non-zero if the endpoint cannot be reached or
-does not return a completion.
+(see .env.example). Exits non-zero if the endpoint cannot be reached, or if
+it answers with no text or runs out of tokens before finishing
+(``finish_reason == "length"``). VLLM_CHECK_MAX_TOKENS sets the token budget
+(default 1024, enough for a thinking model to reason and then answer).
 
 Some local "thinking" models (e.g. Qwen3.5 served through LM Studio) emit a
 long reasoning trace before the actual answer by default - in one measured
@@ -33,6 +35,18 @@ from typing import Any
 from openai import APIConnectionError, APIStatusError, OpenAI
 
 PROMPT = "Reply with exactly one word: ready."
+# Thinking models spend their budget on reasoning first: Qwen3 used about
+# 190 tokens before a one-word reply, so 16 tokens always truncated.
+DEFAULT_MAX_TOKENS = 1024
+
+
+def check_answer(content: str | None, finish_reason: str | None) -> str | None:
+    """Return why the reply does not count as an answer, or None if it does."""
+    if finish_reason == "length":
+        return f"the reply was cut off by the token budget (finish_reason={finish_reason!r})"
+    if not content or not content.strip():
+        return f"the reply had no text (finish_reason={finish_reason!r})"
+    return None
 
 
 def main() -> int:
@@ -40,6 +54,7 @@ def main() -> int:
     model = os.environ.get("VLLM_MODEL")
     api_key = os.environ.get("VLLM_API_KEY", "not-needed-unless-the-server-requires-one")
     reasoning_effort = os.environ.get("VLLM_REASONING_EFFORT")
+    max_tokens = int(os.environ.get("VLLM_CHECK_MAX_TOKENS", DEFAULT_MAX_TOKENS))
 
     if not base_url or not model:
         print(
@@ -59,7 +74,7 @@ def main() -> int:
         response = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": PROMPT}],
-            max_tokens=16,
+            max_tokens=max_tokens,
             temperature=0,
             extra_body=extra_body or None,
         )
@@ -67,7 +82,12 @@ def main() -> int:
         print(f"FAIL: the LLM did not answer: {exc}", file=sys.stderr)
         return 1
 
-    answer = response.choices[0].message.content
+    choice = response.choices[0]
+    answer = choice.message.content
+    problem = check_answer(answer, choice.finish_reason)
+    if problem is not None:
+        print(f"FAIL: no usable answer: {problem}; got {answer!r}", file=sys.stderr)
+        return 1
     print(f"PASS: the LLM answered: {answer!r}")
     return 0
 
