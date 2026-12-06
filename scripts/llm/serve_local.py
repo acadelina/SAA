@@ -29,41 +29,58 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from typing import Any
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
 
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
-from transformers import pipeline
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 DEFAULT_MODEL = os.environ.get("LOCAL_LLM_MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
 DEFAULT_PORT = int(os.environ.get("LOCAL_LLM_PORT", "1235"))
 
-app = FastAPI()
-_generator = pipeline("text-generation", model=DEFAULT_MODEL, device="cpu")
 
+def create_app(model: str = DEFAULT_MODEL) -> FastAPI:
+    """Build the app. The model loads when the server starts, not on import.
 
-@app.post("/v1/chat/completions")
-def chat_completions(body: dict[str, Any]) -> JSONResponse:
-    """Just enough of the OpenAI chat-completions shape for check_vllm.py and the openai client."""
-    messages = body.get("messages", [])
-    max_new_tokens = int(body.get("max_tokens") or 64)
-    temperature = float(body.get("temperature") or 0.0)
+    fastapi and transformers are imported here too, so importing this module
+    (for tests, or under ``uvicorn --reload``) needs neither.
+    """
+    from fastapi import FastAPI
+    from transformers import pipeline
 
-    output = _generator(
-        messages,
-        max_new_tokens=max_new_tokens,
-        do_sample=temperature > 0,
-        temperature=temperature if temperature > 0 else None,
-        pad_token_id=_generator.tokenizer.eos_token_id,
-    )
-    reply = output[0]["generated_text"][-1]["content"]
+    state: dict[str, Any] = {}
 
-    return JSONResponse(
-        {
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        state["generator"] = pipeline("text-generation", model=model, device="cpu")
+        yield
+        state.clear()
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.post("/v1/chat/completions")
+    def chat_completions(body: dict[str, Any]) -> dict[str, Any]:
+        """Just enough of the OpenAI chat-completions shape for the openai client."""
+        generator = state["generator"]
+        messages = body.get("messages", [])
+        max_new_tokens = int(body.get("max_tokens") or 64)
+        temperature = float(body.get("temperature") or 0.0)
+
+        output = generator(
+            messages,
+            max_new_tokens=max_new_tokens,
+            do_sample=temperature > 0,
+            temperature=temperature if temperature > 0 else None,
+            pad_token_id=generator.tokenizer.eos_token_id,
+        )
+        reply = output[0]["generated_text"][-1]["content"]
+
+        return {
             "id": f"local-{uuid.uuid4().hex[:12]}",
             "object": "chat.completion",
             "created": int(time.time()),
-            "model": DEFAULT_MODEL,
+            "model": model,
             "choices": [
                 {
                     "index": 0,
@@ -73,13 +90,14 @@ def chat_completions(body: dict[str, Any]) -> JSONResponse:
             ],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         }
-    )
+
+    return app
 
 
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=DEFAULT_PORT, log_level="info")
+    uvicorn.run(create_app(), host="127.0.0.1", port=DEFAULT_PORT, log_level="info")
 
 
 if __name__ == "__main__":
