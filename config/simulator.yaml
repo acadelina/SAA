@@ -21,6 +21,13 @@ shadow_mmsi_churn_per_year: 0.65
 clean_mmsi_churn_per_year: 0.18
 concurrent_mmsi_rate: 0.175
 
+# Warm start (simulation_rules.md 1.2): age bounds and the number of AIS
+# messages each retired identity leaves behind. Assumptions, not
+# measurements; the churn rates above are the measured input.
+warm_start_min_age_years: 1.0
+warm_start_max_age_years: 14.0
+history_messages_per_mmsi: 4
+
 draft_missing_rate: 0.28
 nav_status_missing_rate: 0.17
 imo_missing_rate: 0.42
