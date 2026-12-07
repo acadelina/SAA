@@ -1,6 +1,6 @@
 # Project status
 
-Updated weekly, newest entry first in the log at the bottom. The table is the one-glance view; the log is the record of what changed and why. Last updated **6 December 2026**, the end of week 3.
+Updated weekly, newest entry first in the log at the bottom. The table is the one-glance view; the log is the record of what changed and why. Last updated **7 December 2026**, the start of week 4.
 
 ## Where we are against the plan
 
@@ -24,14 +24,17 @@ The plan's own risk table lists "component finishes late" as the main schedule r
 | #7 | Danish AIS noise measurement and recalibration | Reviewed. The strongest commit in the stack. Undocumented six-hour cap in the gap count; the spec and the plan still carry the old rates |
 | #8 | Tool-calling smoke test | Reviewed. Sound; small hardening suggested |
 | #17 | CI: lint, unit tests and integration tests | Green on all four checks. Needs a merge, and branch protection afterwards |
+| #18 | Experiment registry, decision log and status page | Open. Documentation only |
+| #19 | Warm start: every hull gets an identity history at day 0 | Open, based on `feature/simulator-v1`. Day-0 churn scores go from 1 distinct value to 13; churn AUC on history alone 0.851 against the pilot's 0.84 |
+| #20 | Rank a plan only on data before the day it plans | Open, based on `feature/thin-vertical-slice`. Removes the day of look-ahead |
 
 ## Open issues
 
 | Issue | What | Blocked by |
 |---|---|---|
 | #9 | Add CI | PR #17, awaiting merge |
-| #10 | Warm-start the fleet with identity history | Nothing. Blocks #12 and #15 |
-| #11 | Fix the day boundary in the daily loop | Nothing |
+| #10 | Warm-start the fleet with identity history | PR #19, awaiting review |
+| #11 | Fix the day boundary in the daily loop | PR #20, awaiting review |
 | #12 | Catches, removal and the 7-day cooldown | #10 |
 | #13 | Compliance and inspection-result streams | #12 |
 | #14 | Calibrate gaps and jumps from Danish AIS | Partly done in PR #7 |
@@ -48,5 +51,7 @@ The stack cannot merge as it stands, and every week 3 and week 4 component sits 
 4. **Owners.** The plan requires an owner and a cover per area, recorded in the tracker. Still unassigned, and now the largest unmitigated risk on the list.
 
 ## Log
+
+**7 Dec 2026.** Start of week 4. The two blockers from the review are implemented and waiting: #19 gives every hull an identity history at day 0 (measured: 13 distinct churn scores on day 0 instead of 1, and a churn AUC of 0.851 against the pilot's 0.84), and #20 removes the day of look-ahead in the daily loop. Both are cut from the branches they belong to, so they merge into #4 and #5 rather than into `main`. Week 3's components remain unstarted and are now the critical path.
 
 **6 Dec 2026.** End of week 3. All seven open PRs reviewed for the first time (reviews posted on #4 to #8). Two blocking findings and a set of smaller ones, now tracked as issues #10 to #16. CI written and green (PR #17). The tracking layer added: this file, [the experiment registry](experiments/README.md) and [the decision log](decisions.md). Week 3's components are unstarted, so week 3's done-when is not met and the schedule has slipped by roughly one week.
