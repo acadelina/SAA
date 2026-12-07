@@ -45,7 +45,7 @@ Run Simulator v1 (fleet and AIS stream only; see `docs/specs/simulation_rules.md
 set -a; . ./.env; set +a
 .venv/bin/python -m shifting_hulls.simulator --seed 2001 --days 30
 ```
-`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Only the AIS stream is produced today: the compliance and inspection-result streams, and the daily decision loop, are later milestones.
+`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Before day 0 the simulator publishes each hull's warm-start identity history, dated in the past, so the churn baseline has something to rank on from the first day; `--no-history` skips it. Only the AIS stream is produced today: the compliance and inspection-result streams, and the daily decision loop, are later milestones.
 
 Once AIS data for a day has reached `clean_ais`, turn it into a logged plan - Week 2's thin vertical slice:
 ```sh
