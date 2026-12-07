@@ -5,9 +5,9 @@ Operationalises Week 1's done-when criterion in the Milestone 2 plan
 completion to the configured vLLM endpoint and report whether it answered.
 
 vLLM exposes an OpenAI-compatible API, so this just needs the ``openai``
-client pointed at it. The project has no local GPU (see the implementation
-plan's risk table), so in practice ``VLLM_BASE_URL`` points at a rented GPU
-pod's public endpoint rather than localhost.
+client pointed at it. ``VLLM_BASE_URL`` points at a local GPU server or at a
+rented GPU pod's public endpoint; for development it can also point at LM
+Studio, which serves the same API (see README.md).
 
 Usage:
     python -I scripts/llm/check_vllm.py

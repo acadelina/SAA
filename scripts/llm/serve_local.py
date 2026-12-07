@@ -2,8 +2,8 @@
 
 This is **not** the project's real serving stack. Section 4 of the Milestone
 2 plan calls for vLLM serving a ~14B model (Qwen3-14B or Ministral 3 14B) on
-a GPU; this project has none, so the real stack runs on a rented GPU pod (see
-the "Local LLM (vLLM)" section of README.md). This script exists so
+a GPU, local or rented (see the "Local LLM (vLLM)" section of README.md).
+This script exists so
 development that only needs *some* model answering through the same
 OpenAI-compatible API can happen for free, on a laptop CPU, before anyone
 pays for a GPU: trying prompts, exercising ``scripts/llm/check_vllm.py``, and
