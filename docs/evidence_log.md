@@ -71,7 +71,8 @@ Free OpenAI-compatible servers used to develop against before the vLLM GPU pod o
 
 | Claim | Value | Source | How it was measured | Caveat |
 |---|---|---|---|---|
-| Generation speed without a GPU | About 3 to 4 tokens per second | Team measurement, PR #6 | Qwen2.5-3B and Qwen3.5-4B in LM Studio on an Intel Core i5-8350U laptop, CPU only | One laptop; LM Studio's runtime with quantized weights, not vLLM |
-| Model load time without a GPU | 11 to 25 s | Team measurement, PR #6 | Same laptop, loading a model in LM Studio | Same |
-| Reasoning share of a thinking model's reply | 187 of 200 generated tokens, 56 s for one sentence | Team measurement, PR #6 | Qwen3.5-4B in LM Studio on the same laptop, reasoning left on | One prompt; `reasoning_effort=none` removes it |
-| Reasoning tokens before a one-word reply | 245 to 382 tokens | Our measurement, 3 calls | Qwen3-8B in LM Studio on a laptop with an RTX 5070 Ti, prompt "Reply with exactly one word: ready.", `temperature=0` | Why `check_vllm.py` now asks for up to 1024 tokens; with `reasoning_effort=none` the same reply took 2 tokens |
+| Generation speed without a GPU | About 3 to 4 tokens per second | Team count, unverified | Reported in PR #6: Qwen2.5-3B and Qwen3.5-4B in LM Studio on laptop A, an Intel Core i5-8350U with no GPU, CPU only | Not re-checked; one laptop; LM Studio's runtime with quantized weights, not vLLM |
+| Model load time without a GPU | 11 to 25 s | Team count, unverified | Reported in PR #6: loading a model in LM Studio on laptop A | Not re-checked; same laptop |
+| Reasoning share of a thinking model's reply | 187 of 200 generated tokens, 56 s for one sentence | Team count, unverified | Reported in PR #6: Qwen3.5-4B in LM Studio on laptop A, reasoning left on | Not re-checked; one prompt; `reasoning_effort=none` removes it |
+| Reasoning tokens before a one-word reply | 245 to 382 tokens | Our measurement, 3 calls | Qwen3-8B in LM Studio on laptop B, an Intel Core i9-13900HX with an RTX 5070 Ti Laptop GPU (12 GB), prompt "Reply with exactly one word: ready.", `temperature=0`, token counts as reported by the server | Why `check_vllm.py` now asks for up to 1024 tokens; laptop B has a GPU, unlike laptop A |
+| Time for that reply, model already loaded | About 3 s with reasoning on, 0.2 s and 2 completion tokens with `reasoning_effort=none` | Our measurement, 2 calls each | Same setup as the row above, wall time of the HTTP call | GPU timing; says nothing about the CPU-only laptop A |
