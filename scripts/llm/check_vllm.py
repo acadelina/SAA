@@ -68,12 +68,29 @@ def check_answer(content: str | None, finish_reason: str | None) -> str | None:
     return None
 
 
+def parse_max_tokens(raw: str | None) -> int:
+    """The token budget from VLLM_CHECK_MAX_TOKENS; ValueError if it is not a positive integer."""
+    if raw is None or not raw.strip():
+        return DEFAULT_MAX_TOKENS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"VLLM_CHECK_MAX_TOKENS must be a whole number, got {raw!r}") from None
+    if value < 1:
+        raise ValueError(f"VLLM_CHECK_MAX_TOKENS must be at least 1, got {value}")
+    return value
+
+
 def main() -> int:
     base_url = os.environ.get("VLLM_BASE_URL")
     model = os.environ.get("VLLM_MODEL")
     api_key = os.environ.get("VLLM_API_KEY", "not-needed-unless-the-server-requires-one")
     reasoning_effort = os.environ.get("VLLM_REASONING_EFFORT")
-    max_tokens = int(os.environ.get("VLLM_CHECK_MAX_TOKENS", DEFAULT_MAX_TOKENS))
+    try:
+        max_tokens = parse_max_tokens(os.environ.get("VLLM_CHECK_MAX_TOKENS"))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     if not base_url or not model:
         print(

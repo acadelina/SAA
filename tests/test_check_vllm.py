@@ -142,3 +142,24 @@ def test_main_exits_non_zero_when_another_model_answers(
     assert code == 1
     err = capsys.readouterr().err
     assert "'stub'" in err and "'qwen/qwen3-8b'" in err
+
+
+@pytest.mark.parametrize("raw", [None, "", "  "])
+def test_an_unset_budget_uses_the_default(raw: str | None) -> None:
+    assert check_vllm.parse_max_tokens(raw) == check_vllm.DEFAULT_MAX_TOKENS
+
+
+@pytest.mark.parametrize("raw", ["abc", "1.5", "0", "-16"])
+def test_a_budget_that_is_not_a_positive_integer_is_rejected(raw: str) -> None:
+    with pytest.raises(ValueError, match="VLLM_CHECK_MAX_TOKENS"):
+        check_vllm.parse_max_tokens(raw)
+
+
+def test_main_exits_with_a_message_on_a_bad_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("VLLM_MODEL", "stub")
+    monkeypatch.setenv("VLLM_CHECK_MAX_TOKENS", "lots")
+    assert check_vllm.main() == 2
+    assert "VLLM_CHECK_MAX_TOKENS must be a whole number" in capsys.readouterr().err
