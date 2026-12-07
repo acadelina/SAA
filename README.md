@@ -79,7 +79,7 @@ The resolver and the decision agent share one LLM, served by vLLM (Section 4 of 
    - `HUGGING_FACE_HUB_TOKEN` as an environment variable if the model's Hugging Face repo requires accepting a licence.
 3. Wait for the pod's logs to show the Uvicorn server is up, then note its public endpoint URL.
 4. Put that URL and the model id in `.env` (copy from `.env.example`): `VLLM_BASE_URL`, `VLLM_MODEL`, and `VLLM_API_KEY` only if you started the server with `--api-key`.
-5. Confirm it answers — this is Week 1's "done when" check. It asks for exactly the word "ready" and passes only if that is the reply; it fails (exit 1) on an empty reply, a reply cut off by the token budget (`finish_reason` `length`), or any other text. The budget is 1024 tokens by default (`VLLM_CHECK_MAX_TOKENS`), enough for a thinking model to reason first:
+5. Confirm it answers — this is Week 1's "done when" check. It asks for exactly the word "ready" and passes only if that is the reply; it fails (exit 1) on an empty reply, a reply cut off by the token budget (`finish_reason` `length`), any other text, or a reply from a model other than `VLLM_MODEL` (LM Studio answers an unknown model name with whichever model it has loaded). The budget is 1024 tokens by default (`VLLM_CHECK_MAX_TOKENS`), enough for a thinking model to reason first:
    ```sh
    set -a; . ./.env; set +a
    .venv/bin/python -I scripts/llm/check_vllm.py
