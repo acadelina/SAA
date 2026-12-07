@@ -60,6 +60,20 @@ class SimulatorConfig:
     clean_mmsi_churn_per_year: float = 0.18
     concurrent_mmsi_rate: float = 0.175
 
+    # Warm start (simulation_rules.md 1.2). Day-0 hulls and replacement hulls
+    # carry a prior identity history, drawn from the distribution below, so
+    # that identity-churn features are not degenerate at the start of a run.
+    # Only the churn rates above are measured. The age bounds are an
+    # assumption: the AIS era is about 14 years, and hulls younger than a
+    # year have had little opportunity to churn. The number of prior MMSIs is
+    # then a Poisson draw at the hull's per-year rate over its age, and
+    # ``history_messages_per_mmsi`` sets how many AIS messages each retired
+    # identity leaves behind. See ``docs/specs/simulation_rules.md``
+    # Section 5.
+    warm_start_min_age_years: float = 1.0
+    warm_start_max_age_years: float = 14.0
+    history_messages_per_mmsi: int = 4
+
     # Missing or placeholder AIS fields, measured on one day of Danish AIS
     # (plan Section 2.1). ``nav_status`` has no real "missing" value in the
     # schema (it is a required 0-15 code), so the generator uses AIS code 15,

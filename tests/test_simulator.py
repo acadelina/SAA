@@ -11,16 +11,23 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 import yaml
 
 from shifting_hulls.schemas import AisMessage, is_valid_imo
-from shifting_hulls.simulator import RedisStreamPublisher, publish_messages, simulate_days
-from shifting_hulls.simulator_ais import generate_day
+from shifting_hulls.simulator import (
+    HISTORY_DAY,
+    RedisStreamPublisher,
+    publish_messages,
+    simulate_days,
+)
+from shifting_hulls.simulator_ais import EPOCH, generate_day
 from shifting_hulls.simulator_config import SimulatorConfig, load_config
 from shifting_hulls.simulator_fleet import generate_fleet
+from shifting_hulls.simulator_history import generate_history
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -214,9 +221,102 @@ def test_publish_messages_uses_the_consumer_envelope() -> None:
 
 def test_simulate_days_yields_one_entry_per_day_in_order() -> None:
     config = SimulatorConfig(n_hulls=10, messages_per_hull_per_day=2)
-    days = list(simulate_days(2001, config, 4))
+    days = list(simulate_days(2001, config, 4, include_history=False))
     assert [day for day, _ in days] == [0, 1, 2, 3]
     assert all(messages for _, messages in days)
+
+
+def test_simulate_days_publishes_the_warm_start_before_day_zero() -> None:
+    config = SimulatorConfig(n_hulls=200, messages_per_hull_per_day=2)
+    days = list(simulate_days(2001, config, 3))
+    assert [day for day, _ in days] == [HISTORY_DAY, 0, 1, 2]
+    assert days[0][1], "the warm-start batch should carry history messages"
+
+
+def test_warm_start_gives_shadow_hulls_more_prior_identities_than_clean() -> None:
+    config = SimulatorConfig(n_hulls=2000, shadow_fraction=0.5)
+    fleet = generate_fleet(2001, config)
+
+    shadow = [len(h.prior_mmsis) for h in fleet.hulls if h.is_shadow]
+    clean = [len(h.prior_mmsis) for h in fleet.hulls if not h.is_shadow]
+
+    shadow_mean = sum(shadow) / len(shadow)
+    clean_mean = sum(clean) / len(clean)
+    # 0.65 and 0.18 changes per year over a mean age of 7.5 years, so about
+    # 4.9 and 1.4. Wide bands: this guards against the calibration drifting,
+    # it does not test the Poisson draw.
+    assert 3.0 <= shadow_mean <= 7.0
+    assert 0.6 <= clean_mean <= 2.2
+    assert shadow_mean > clean_mean
+
+
+def test_warm_start_never_reuses_a_live_identifier() -> None:
+    config = SimulatorConfig(n_hulls=500, shadow_fraction=0.2)
+    fleet = generate_fleet(2001, config)
+
+    live = {h.mmsi for h in fleet.hulls}
+    live.update(h.secondary_mmsi for h in fleet.hulls if h.secondary_mmsi)
+    prior = [mmsi for h in fleet.hulls for mmsi in h.prior_mmsis]
+
+    assert not (set(prior) & live)
+    assert len(set(prior)) == len(prior), "a prior MMSI should belong to one hull only"
+
+
+def test_history_messages_precede_the_epoch() -> None:
+    config = SimulatorConfig(n_hulls=300, shadow_fraction=0.2)
+    fleet = generate_fleet(2001, config)
+    history = generate_history(fleet, config)
+
+    assert history, "a fleet with prior identities should produce history"
+    for message in history:
+        assert datetime.fromisoformat(str(message["ts"])) < EPOCH
+
+
+def test_history_is_deterministic() -> None:
+    config = SimulatorConfig(n_hulls=100, shadow_fraction=0.2)
+    first = generate_history(generate_fleet(2001, config), config)
+    second = generate_history(generate_fleet(2001, config), config)
+    assert first == second
+
+
+def test_history_messages_validate_against_the_ais_schema() -> None:
+    config = SimulatorConfig(n_hulls=200, shadow_fraction=0.2)
+    for message in generate_history(generate_fleet(2001, config), config):
+        AisMessage.model_validate(message)
+
+
+def test_history_gives_every_prior_identity_its_own_messages() -> None:
+    config = SimulatorConfig(n_hulls=200, shadow_fraction=0.3, history_messages_per_mmsi=3)
+    fleet = generate_fleet(2001, config)
+    history = generate_history(fleet, config)
+
+    seen: dict[str, set[str]] = {}
+    for message in history:
+        seen.setdefault(str(message["imo"]), set()).add(str(message["mmsi"]))
+
+    hull_with_history = next(h for h in fleet.hulls if h.prior_mmsis)
+    assert seen[hull_with_history.imo] == set(hull_with_history.prior_mmsis)
+    assert len(history) == sum(len(h.prior_mmsis) for h in fleet.hulls) * 3
+
+
+def test_day_zero_churn_counts_are_not_degenerate() -> None:
+    """The point of the warm start: distinct-MMSI counts differ across hulls on day 0."""
+    config = SimulatorConfig(n_hulls=1000, shadow_fraction=0.05)
+    fleet = generate_fleet(2001, config)
+    history = generate_history(fleet, config)
+
+    counts: dict[str, set[str]] = {}
+    for message in history:
+        imo = message["imo"]
+        if imo is not None:
+            counts.setdefault(str(imo), set()).add(str(message["mmsi"]))
+    distinct_counts = {len(mmsis) for mmsis in counts.values()}
+
+    assert len(distinct_counts) >= 3, "day-0 churn scores should not all be equal"
+    shadow_counts = [
+        len(counts.get(h.imo, set())) for h in fleet.hulls if h.is_shadow
+    ]
+    assert any(count > 1 for count in shadow_counts)
 
 
 def test_redis_stream_publisher_satisfies_the_protocol() -> None:
