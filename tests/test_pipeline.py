@@ -9,12 +9,22 @@ numbering and the plan id.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
 
 from shifting_hulls.baselines import RankedHull
 from shifting_hulls.plans import write_plan
+from shifting_hulls.simulator_ais import EPOCH
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "pipeline"))
+
+import run_day  # noqa: E402
 
 
 @dataclass
@@ -67,3 +77,27 @@ def test_write_plan_id_depends_only_on_day_and_method() -> None:
     first = write_plan(FakeConnection(), day=7, method="churn_rule", budget=1, ranked=_ranked(1))
     second = write_plan(FakeConnection(), day=7, method="churn_rule", budget=20, ranked=_ranked(9))
     assert first == second
+
+
+def test_a_plan_uses_everything_before_its_own_day() -> None:
+    day = 4
+    cutoff = run_day.history_cutoff(day)
+
+    assert EPOCH + timedelta(days=day - 1, hours=23, minutes=59) < cutoff
+    assert run_day.history_cutoff(0) == EPOCH
+
+
+def test_a_plan_never_sees_the_day_it_is_scored_on() -> None:
+    day = 4
+    cutoff = run_day.history_cutoff(day)
+
+    start_of_the_day = EPOCH + timedelta(days=day)
+    later_that_day = EPOCH + timedelta(days=day, hours=12)
+
+    assert not (start_of_the_day < cutoff)
+    assert not (later_that_day < cutoff)
+
+
+def test_the_cutoff_rejects_a_negative_day() -> None:
+    with pytest.raises(ValueError):
+        run_day.history_cutoff(-1)
