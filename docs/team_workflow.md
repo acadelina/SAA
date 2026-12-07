@@ -13,7 +13,7 @@ Working agreement for the three-person Shifting Hulls team. The repository is pu
 - Small: one purpose, reviewable in one sitting. Split a PR that grows past its purpose.
 - One reviewer, never the author. Link the issue in the PR description.
 - Say what changed and how you checked it. Name the commands or tests you ran.
-- Merge only after the reviewer approves. If CI exists, it must be green.
+- Merge only after the reviewer approves. CI must be green: it runs `make lint`, `make test` and `make test-integration` on every pull request.
 
 ## Commit messages
 
@@ -55,10 +55,26 @@ Every PR links one issue that states the change and its "Done when" check. Label
 
 | Group | Labels |
 |---|---|
-| Area | `area:simulator`, `area:pipeline`, `area:ai`, `area:eval`, `area:docs` |
-| Type | `type:feature`, `type:bug`, `type:risk`, `type:data` |
+| Area | `area:simulator`, `area:pipeline`, `area:ai`, `area:eval`, `area:docs`, `area:infra` |
+| Type | `type:feature`, `type:bug`, `type:risk`, `type:data`, `type:docs` |
 | Priority | `priority:high`, `priority:medium`, `priority:low` |
 | Status | `blocked` (waiting on another issue or a spec decision) |
+
+Two labels per issue is usually enough: one area, one type, plus a priority. Use `area:infra` for CI, tooling and repository plumbing rather than stretching `area:pipeline` to cover it.
+
+Milestones follow the week table in the plan. An issue belongs to the week whose "Done when" it serves, and the milestone view is how progress against the plan is read.
+
+## Recording work
+
+Three files carry the project's memory. Update them in the PR that makes them true, not afterwards.
+
+| File | What goes in it | When |
+|---|---|---|
+| [docs/experiments/](experiments/README.md) | One registry row per experiment: question, design, code, status, outcome. IDs are assigned before the run | When an experiment is registered and again when it finishes |
+| [docs/decisions.md](decisions.md) | Decisions with a reason and a status of accepted, proposed or open | When a decision is taken or proposed |
+| [docs/status.md](status.md) | Weekly state against the plan's "Done when" column, open PRs and issues | Once a week, newest entry first |
+
+A result with no registry row is a result nobody can find in January. A number in the plan or the evidence log should trace back to a row here.
 
 ## Ownership
 

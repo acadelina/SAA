@@ -14,6 +14,9 @@ A simulated port-state-control office: every simulated day, a local LLM agent ch
 | Simulator rules (catch, adaptation, seeds) | [docs/specs/simulation_rules.md](docs/specs/simulation_rules.md) |
 | Time split backtest of the churn signal (design, results, data) | [docs/backtest/](docs/backtest/) |
 | Source of every number in the plan | [docs/evidence_log.md](docs/evidence_log.md) |
+| Every experiment run, with its design and outcome | [docs/experiments/](docs/experiments/README.md) |
+| Decisions and why they were taken | [docs/decisions.md](docs/decisions.md) |
+| Where the project stands against the plan | [docs/status.md](docs/status.md) |
 | How we work (branches, commits, what never to commit) | [docs/team_workflow.md](docs/team_workflow.md) |
 
 Diagram sources (Mermaid) are in [docs/diagrams/](docs/diagrams/). To re-render one:
