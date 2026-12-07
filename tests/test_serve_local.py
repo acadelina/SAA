@@ -7,6 +7,7 @@ work on plain lists of token ids.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,9 +73,57 @@ class _FakeModel:
 PROMPT = [{"role": "user", "content": "Reply with exactly one word: ready."}]
 
 
-def test_importing_the_module_loads_no_model_libraries() -> None:
-    assert "transformers" not in sys.modules
-    assert "torch" not in sys.modules
+# Run in a fresh interpreter whose import system refuses the heavy libraries,
+# so the test means the same thing whether or not they are installed and
+# whatever other tests imported first.
+_IMPORT_WITHOUT_HEAVY_LIBRARIES = """
+import sys
+
+BLOCKED = {"torch", "transformers", "fastapi", "uvicorn"}
+
+
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in BLOCKED:
+            raise ImportError(f"blocked import of {name}")
+        return None
+
+
+sys.meta_path.insert(0, Block())
+sys.path.insert(0, sys.argv[1])
+import serve_local
+
+serve_local.create_app
+print("imported")
+"""
+
+
+def test_importing_the_module_needs_no_model_or_server_library() -> None:
+    script_dir = Path(__file__).resolve().parents[1] / "scripts" / "llm"
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", _IMPORT_WITHOUT_HEAVY_LIBRARIES, str(script_dir)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "imported"
+
+
+def test_the_import_blocker_does_block() -> None:
+    # Guards the test above: building the app must hit the blocker.
+    script_dir = Path(__file__).resolve().parents[1] / "scripts" / "llm"
+    code = _IMPORT_WITHOUT_HEAVY_LIBRARIES.replace(
+        "serve_local.create_app\n", "serve_local.create_app()\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(script_dir)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "blocked import of fastapi" in result.stderr
 
 
 def test_generate_reply_counts_the_ids_the_model_produced() -> None:
