@@ -63,22 +63,31 @@ def test_anything_but_the_expected_word_fails(content: str) -> None:
 
 
 class _FakeCompletions:
-    def __init__(self, content: str | None, finish_reason: str) -> None:
+    """Answers like a server; by default it reports the model it was asked for."""
+
+    def __init__(
+        self, content: str | None, finish_reason: str, served_model: str | None = None
+    ) -> None:
         self._content = content
         self._finish_reason = finish_reason
+        self._served_model = served_model
         self.kwargs: dict[str, Any] = {}
 
     def create(self, **kwargs: Any) -> SimpleNamespace:
         self.kwargs = kwargs
         message = SimpleNamespace(content=self._content)
         choice = SimpleNamespace(message=message, finish_reason=self._finish_reason)
-        return SimpleNamespace(choices=[choice])
+        served = self._served_model or kwargs["model"]
+        return SimpleNamespace(model=served, choices=[choice])
 
 
 def _run_main(
-    monkeypatch: pytest.MonkeyPatch, content: str | None, finish_reason: str
+    monkeypatch: pytest.MonkeyPatch,
+    content: str | None,
+    finish_reason: str,
+    served_model: str | None = None,
 ) -> tuple[int, _FakeCompletions]:
-    completions = _FakeCompletions(content, finish_reason)
+    completions = _FakeCompletions(content, finish_reason, served_model)
     fake_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     monkeypatch.setattr(check_vllm, "OpenAI", lambda **_: fake_client)
     monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
@@ -101,7 +110,9 @@ def test_main_passes_on_a_finished_answer(
 ) -> None:
     code, completions = _run_main(monkeypatch, "ready", "stop")
     assert code == 0
-    assert "PASS" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "PASS" in out
+    assert "'stub'" in out
     assert completions.kwargs["max_tokens"] == check_vllm.DEFAULT_MAX_TOKENS
 
 
@@ -121,3 +132,13 @@ def test_main_reads_the_token_budget_from_the_environment(
 def test_main_exits_non_zero_on_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     code, _ = _run_main(monkeypatch, "I cannot help with that.", "stop")
     assert code == 1
+
+
+def test_main_exits_non_zero_when_another_model_answers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # LM Studio answers an unknown model name with whatever model is loaded.
+    code, _ = _run_main(monkeypatch, "ready", "stop", served_model="qwen/qwen3-8b")
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "'stub'" in err and "'qwen/qwen3-8b'" in err
