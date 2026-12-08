@@ -542,7 +542,7 @@ The rule used instead, in order of importance:
    inspections. If the interval excludes +1 as well, the result is stated as
    large enough to matter. If it does not, the result is reported as a gain
    whose practical size is unresolved.
-3. **Descriptive target.** +2 catches per 20 inspections stays in the plan and
+3. **Stretch target (descriptive).** +2 catches per 20 inspections stays in the plan and
    the report as the size the team expected, with its interval. It is not the
    pass condition.
 
