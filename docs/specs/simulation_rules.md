@@ -546,20 +546,22 @@ The rule used instead, in order of importance:
    one-sided 97.5% bound, t(0.975, 9) = 2.262) must be above 0. With 10
    seeds this is the strongest claim the design can support. If the SD of the
    paired differences is 1.0, a true gain of +2 passes essentially always
-   (about 100%), and a true gain of +1 passes about 80% of the time; a true
-   +2 also excludes the +1 below about 80% of the time. (Corrected 8 Dec
-   2026: this item used to give about 80% for a true +2, which is the figure
-   for +1.) Power depends on the paired SD, which has not been measured yet.
-   Section 4.4 assumes a per-method seed SD of about 4 catches; if the paired
-   SD were that large, a true +2 would pass only about 29% of the time. The
-   paired SD is estimated on the development seeds before E6 starts.
+   (about 100%), and a true gain of +1 passes about 80% of the time. A true
+   +2 also clears the +1 smallest effect in item 2 about 80% of the time.
+   (Corrected 8 Dec 2026: this item used to give about 80% for a true +2,
+   which is the figure for +1.) Power depends on the paired SD, which has not
+   been measured yet.
+   Section 4.4 assumes a per-method seed SD of about 4 catches; if the
+   paired SD were that large, a true +2 would pass only about 29% of the
+   time. The paired SD is estimated on the development seeds before E6
+   starts.
 2. **Smallest effect of interest.** Pre-registered at +1 catch per 20
    inspections. If the interval excludes +1 as well, the result is stated as
    large enough to matter. If it does not, the result is reported as a gain
    whose practical size is unresolved.
-3. **Stretch target (descriptive).** +2 catches per 20 inspections stays in the plan and
-   the report as the size the team expected, with its interval. It is not the
-   pass condition.
+3. **Stretch target (descriptive).** +2 catches per 20 inspections stays in
+   the plan and the report as the size the team expected, with its interval.
+   It is not the pass condition.
 
 If the team later wants +2 as the inferential margin, the number of evaluation
 seeds has to rise. At a true gain of +2.5 and SD 1.0, 80% power against a +2
