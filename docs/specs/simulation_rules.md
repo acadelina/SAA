@@ -415,14 +415,20 @@ AIS messages spread across its active window, ending at day 0. Both the age
 bounds and the message count are assumptions, marked as such in
 ``config/simulator.yaml``; the churn rates are the measured input.
 
-The warm start is checked against one number from the pilot. Over full
-identity history, the pilot's churn count separates shadow hulls from others
-at AUC 0.84 (Section 1 of the plan, and ``docs/backtest/`` for the time
-split). With the warm start, the same count computed from history alone on
-day 0 gives 0.851 on evaluation seed 2001, so the sampled history is
-distributing churn the way the pilot measured it. This is a calibration check
-on the *simulator*, not a claim that the rule predicts anything: the
-prospective figure for the same rule is 0.56 to 0.62.
+The warm start is checked against the pilot's full-history churn AUC. The
+pilot recorded 0.84 for MMSI churn (Section 1 of the plan). The time split
+backtest (``docs/backtest/``) reproduces that 0.84 with the per-year rate,
+not the count: over full history the count scores 0.90. (Corrected 8 Dec
+2026: this paragraph used to call the 0.84 the pilot's churn count.) With the
+warm start, the churn count computed from history alone on day 0 gives 0.851
+on evaluation seed 2001. That is close to the full-history rate figure and
+below the full-history count figure, so the comparison compares a count with
+a rate and does not by itself show that the sampled history distributes churn
+the way the pilot measured it. Which reference the warm start should be
+checked against is an open item in ``docs/decisions.md``; no parameter has
+been changed because of it. This is a calibration check on the *simulator*,
+not a claim that the rule predicts anything: the prospective figure for the
+same rule is 0.56 to 0.62.
 
 The pilot catch figures (random 1.0, churn rule 12.5, scorer 9.4 per 20
 inspections) are a **plausibility range only**. Three reasons:
