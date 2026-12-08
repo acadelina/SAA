@@ -2,7 +2,7 @@
 
 Short records of decisions that shaped the system, so that six weeks from now the reason is not lost and nobody reopens a settled question by accident. A decision is **accepted** when the code or the plan reflects it, **proposed** while it is under review, and **open** when we have not decided yet.
 
-Plan-level changes (timeline, scope, thresholds) are recorded in the plan's own change log, Section 8 of [the plan](../Milestone_2_Architecture_and_Plan.md). This file covers the technical decisions behind that.
+Plan-level changes (timeline, scope, thresholds) are recorded in the plan's own change log, Section 8 of [the plan](Milestone_2_Architecture_and_Plan.md). This file covers the technical decisions behind that.
 
 ---
 
@@ -13,7 +13,7 @@ The earlier rule required the lower 95% bound of the paired gain to reach +2. Wi
 The churn rule is a signal test, not a competitor: it becomes a reference row. The random picker stays as the floor. Accepted, in plan Section 6.
 
 **D3 · 17 Nov 2026 · A 7-day clean cooldown rather than 30 days.**
-The cooldown removes inspected clean hulls from the eligible set, which raises the shadow share among eligible hulls. At 30 days the random baseline moves from 1.12 to 1.43 catches per day, which is a large shift in the quantity being measured. Seven days keeps the effect small while still reflecting a real re-inspection block. Accepted, in [the simulator rules](../specs/simulation_rules.md).
+The cooldown removes inspected clean hulls from the eligible set, which raises the shadow share among eligible hulls. At 30 days the random baseline moves from 1.12 to 1.43 catches per day, which is a large shift in the quantity being measured. Seven days keeps the effect small while still reflecting a real re-inspection block. Accepted, in [the simulator rules](specs/simulation_rules.md).
 
 **D4 · 2 Dec 2026 · The pilot's 0.84 AUC is recorded as retrospective.**
 The churn figures were measured on data that includes churn which follows a listing, so they cannot support a claim about what the ranking would do ahead of time. The plan now carries the prospective number (0.56 to 0.62 within tankers) next to the pilot figure. Accepted, in plan Section 1 and the evidence log. Basis: E1.
