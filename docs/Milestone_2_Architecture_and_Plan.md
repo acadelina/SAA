@@ -183,8 +183,8 @@ The system has three AI components, each with a separate job and its own metric.
 | **Input** | A group of records: names, flags, MMSIs, short track summaries | Per-hull features from the feature service | Top candidates, budget K, and on request the outputs of the other two plus timelines and events |
 | **Output** | Yes or no, plus a confidence score | A risk score between 0 and 1 | A list of K hulls, each with a short reason |
 | **Model** | Shared local LLM with a resolver prompt | Gradient-boosted trees (LightGBM) | Shared local LLM with the agent prompt and tools |
-| **Baseline** | Plain track-matching algorithm | One-feature churn rule | Scorer top-K and churn rule |
-| **Own metric** | F1 and calibration | AUC and precision@K | Shadow hulls caught per 20 inspections |
+| **Baseline** | Plain track-matching algorithm | One-feature churn rule | Scorer top-K (primary comparator); churn rule (descriptive) |
+| **Own metric** | F1 and calibration | AUC and precision@K | Shadow hulls caught per 20 inspections, averaged over 30 days (P, Section 6) |
 
 **Why each one fits its role**
 
