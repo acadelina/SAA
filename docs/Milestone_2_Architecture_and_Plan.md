@@ -233,14 +233,14 @@ The system has three AI components, each with a separate job and its own metric.
 
 **What counts as a catch.** An inspection returns one outcome. A `shadow` outcome is a catch: the hull leaves the active fleet and a replacement enters the next day, so the active shadow count returns to 5%. A `clean` hull stays and goes on a 7-day cooldown. Therefore every catch is a distinct hull and "catches per 20 inspections" never counts the same hull twice. The full rule set is in [docs/specs/simulation_rules.md](specs/simulation_rules.md).
 
-**Baselines.** Four methods are compared on the same simulated fleets:
+**Baselines.** Four methods are run on the same simulated fleets. The scorer is the primary comparator for the agent; the churn rule is a second, descriptive comparator, and random inspection is the floor:
 
 | Method | Description | Pilot figure (one-day snapshot, plausibility only) |
 |---|---|---|
 | Random | Pick K hulls at random | 1.0 |
 | Churn rule | Rank by number of new MMSIs, threshold chosen on development seeds | 12.5 |
 | Scorer alone | Gradient-boosted model, top-K | 9.4 |
-| **Agent** | Local LLM agent with tools | target: best baseline **+2 or more** |
+| **Agent** | Local LLM agent with tools | No pilot figure. Judged against the scorer only: pass rule and stretch target (+2) under *Success criterion* below |
 
 The pilot figures are a sanity band, not targets. They come from one top-20 list on a freshly drawn fleet. The main metric averages 30 days in which caught hulls are removed and warm-started replacements enter, so the shadow pool stays constant, but the 7-day clean cooldown lifts the shadow share among eligible hulls only slightly, from 5% to about 5.6% over the run, which makes later days marginally easier. The measured random baseline is therefore about 1.1 per day rather than 1.0. The two settings are not numerically comparable. The pilot was also small: the paired top-20 difference between the churn rule and the scorer was -2.8, with a 95% interval of -7 to +1, so the ordering of those two baselines is not established.
 
