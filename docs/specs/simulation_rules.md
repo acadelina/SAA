@@ -491,10 +491,11 @@ Rules:
 For evaluation seed i, with the same estimator and the same signal strength:
 
 ```
-d_i = P_agent,i - P_baseline,i
+d_i = P_agent,i - P_scorer,i
 ```
 
-where P is the primary metric from Section 2. Report the mean difference
+where P is the primary metric from Section 2 and the scorer is the
+comparator fixed in Section 4.4. Report the mean difference
 
 ```
 d_bar = (1 / n) * sum(d_i),  n = 10
