@@ -541,7 +541,8 @@ target. If the true gain is exactly +2, it passes about 2.6% of the time.
 The rule used instead, in order of importance:
 
 1. **Primary test.** One-sided superiority against zero: the lower end of the
-   one-sided 95% interval on G(1) must be above 0. With a true gain of +2 and
+   two-sided 95% paired t-interval on G(1) from Section 6.2 (equivalently a
+   one-sided 97.5% bound, t(0.975, 9) = 2.262) must be above 0. With a true gain of +2 and
    SD 1.0 this passes about 80% of the time, and with SD 0.5 essentially
    always. With 10 seeds this is the strongest claim the design can support.
 2. **Smallest effect of interest.** Pre-registered at +1 catch per 20
