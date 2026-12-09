@@ -58,7 +58,8 @@ down, so they are fixed here rather than left implicit):
   (a pair of consecutive same-MMSI vessel reports with valid fixes and a
   forward-moving timestamp; for jumps, also at most six hours apart) and,
   for comparison with the first run, per vessel row. The per-transition
-  rate is the one to quote.
+  rate is the one to quote. Pairs of reports in the same second and
+  out-of-order pairs are counted separately and examined for neither.
 * Gap lengths. The length of every gap, in minutes, is kept and summarised
   as count, mean, 50th/90th/99th percentile and maximum (percentiles use
   linear interpolation between order statistics, as numpy's default does).
@@ -178,10 +179,12 @@ def measure(path: str) -> dict[str, object]:
     # also holds each MMSI's first report, no-fix rows and parse failures).
     gap_checked = 0
     jump_checked = 0
-    # Pairs whose timestamp does not move forward (duplicate reports in the
-    # same second, or out-of-order rows): neither checked for a gap nor
-    # for a jump.
-    non_increasing = 0
+    # Pairs whose timestamp does not move forward, neither checked for a gap
+    # nor for a jump: two reports in the same second (timestamps have
+    # one-second resolution, so elapsed time is zero and speed undefined),
+    # or a row older than the previous one from that MMSI (out of order).
+    same_second = 0
+    out_of_order = 0
     no_fix_count = 0
     # Vessel rows dropped from the transition logic because a field did
     # not parse; counted so the skip is visible rather than silent.
@@ -254,8 +257,10 @@ def measure(path: str) -> dict[str, object]:
             previous = tracks.get(mmsi)
             if previous is not None:
                 elapsed_minutes = (ts - previous.last_ts).total_seconds() / 60.0
-                if elapsed_minutes <= 0:
-                    non_increasing += 1
+                if elapsed_minutes == 0:
+                    same_second += 1
+                elif elapsed_minutes < 0:
+                    out_of_order += 1
                 else:
                     gap_checked += 1
                     day.gap_checked_transitions += 1
@@ -316,7 +321,8 @@ def measure(path: str) -> dict[str, object]:
         "parse_failures_coordinates": bad_coordinates,
         "no_fix_count": no_fix_count,
         "no_fix_rate_per_vessel_row": rate(no_fix_count, vessel_rows),
-        "non_increasing_timestamp_pairs": non_increasing,
+        "same_second_pairs": same_second,
+        "out_of_order_pairs": out_of_order,
         "gap_checked_transitions": gap_checked,
         "ais_gap_count": gap_count,
         "ais_gap_rate_per_transition": rate(gap_count, gap_checked),
