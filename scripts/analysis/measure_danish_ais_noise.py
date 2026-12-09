@@ -22,7 +22,12 @@ then download and unzip the latest:
     unzip data/danish_ais/aisdk-<date>.zip -d data/danish_ais/
 
 Usage:
-    python -I scripts/analysis/measure_danish_ais_noise.py data/danish_ais/aisdk-2025-02-26.csv
+    python -I scripts/analysis/measure_danish_ais_noise.py data/danish_ais/aisdk-2025-02-26.csv \
+        [--json data/danish_ais/noise-2025-02-26.json]
+
+The text summary always goes to stdout. ``--json PATH`` also writes every
+number in machine-readable form, plus the sorted list of gap lengths and one
+record per hull-day, for fitting a simulator gap model (issue #14).
 
 What is measured, and the definitions used (the plan does not pin these
 down, so they are fixed here rather than left implicit):
@@ -54,6 +59,16 @@ down, so they are fixed here rather than left implicit):
   forward-moving timestamp; for jumps, also at most six hours apart) and,
   for comparison with the first run, per vessel row. The per-transition
   rate is the one to quote.
+* Gap lengths. The length of every gap, in minutes, is kept and summarised
+  as count, mean, 50th/90th/99th percentile and maximum (percentiles use
+  linear interpolation between order statistics, as numpy's default does).
+* Per hull-day. A hull here is an MMSI (this file has no other identity)
+  and its day is the UTC date of the report. For each hull-day: reports
+  with a fix, no-fix reports, transitions examined, gaps and their lengths,
+  jumps, and the first and last report time (so a silence running past
+  either end of the day can be reasoned about). The text summary gives
+  percentiles of gaps per hull-day and of each hull-day's gap and jump
+  rate; the JSON output has every record.
 * Parse failures. A vessel row whose timestamp or coordinates do not parse
   is left out of the transition logic and counted (timestamp first, then
   coordinates), so the number skipped is printed rather than hidden.
@@ -61,10 +76,11 @@ down, so they are fixed here rather than left implicit):
 
 from __future__ import annotations
 
+import argparse
 import csv
+import json
 import math
-import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 GAP_THRESHOLD_MINUTES = 15.0
@@ -76,12 +92,69 @@ KM_PER_NM = 1.852
 
 VESSEL_TYPES = {"Class A", "Class B"}
 
+#: Percentiles reported for every distribution.
+PERCENTILES = (50, 90, 99)
+
+#: Result keys that hold per-gap or per-hull-day lists: written by --json,
+#: left out of the text summary.
+DETAIL_KEYS = ("gap_lengths_minutes", "hull_days")
+
 
 @dataclass
 class _Track:
     last_ts: datetime
     last_lat: float
     last_lon: float
+
+
+@dataclass
+class _HullDay:
+    first_seen: datetime
+    last_seen: datetime
+    reports_with_fix: int = 0
+    no_fix_reports: int = 0
+    gap_checked_transitions: int = 0
+    gaps: int = 0
+    gap_minutes: list[float] = field(default_factory=list)
+    jump_checked_transitions: int = 0
+    jumps: int = 0
+
+
+def _hull_day(
+    hull_days: dict[tuple[str, str], _HullDay], mmsi: str, ts: datetime
+) -> _HullDay:
+    key = (mmsi, ts.date().isoformat())
+    day = hull_days.get(key)
+    if day is None:
+        day = hull_days[key] = _HullDay(first_seen=ts, last_seen=ts)
+    else:
+        day.first_seen = min(day.first_seen, ts)
+        day.last_seen = max(day.last_seen, ts)
+    return day
+
+
+def percentile(sorted_values: list[float], pct: float) -> float | None:
+    """Linear-interpolation percentile of an ascending list (numpy's default)."""
+    if not sorted_values:
+        return None
+    position = (len(sorted_values) - 1) * pct / 100.0
+    lower = math.floor(position)
+    upper = min(lower + 1, len(sorted_values) - 1)
+    weight = position - lower
+    return sorted_values[lower] * (1 - weight) + sorted_values[upper] * weight
+
+
+def summarise(values: list[float]) -> dict[str, float | int | None]:
+    """Count, mean, the PERCENTILES and maximum of a list of numbers."""
+    ordered = sorted(values)
+    summary: dict[str, float | int | None] = {
+        "count": len(ordered),
+        "mean": sum(ordered) / len(ordered) if ordered else None,
+    }
+    for pct in PERCENTILES:
+        summary[f"p{pct}"] = percentile(ordered, pct)
+    summary["max"] = ordered[-1] if ordered else None
+    return summary
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -115,6 +188,8 @@ def measure(path: str) -> dict[str, object]:
     bad_timestamp = 0
     bad_coordinates = 0
     tracks: dict[str, _Track] = {}
+    gap_minutes: list[float] = []
+    hull_days: dict[tuple[str, str], _HullDay] = {}
 
     with open(path, newline="", encoding="utf-8", errors="replace") as handle:
         reader = csv.DictReader(handle)
@@ -169,9 +244,12 @@ def measure(path: str) -> dict[str, object]:
             # millions of knots): skip it instead of tracking or comparing
             # against it, leaving the last known good position in place for
             # whenever a real fix returns.
+            day = _hull_day(hull_days, mmsi, ts)
             if lat > 90 or lat < -90:
                 no_fix_count += 1
+                day.no_fix_reports += 1
                 continue
+            day.reports_with_fix += 1
 
             previous = tracks.get(mmsi)
             if previous is not None:
@@ -180,27 +258,53 @@ def measure(path: str) -> dict[str, object]:
                     non_increasing += 1
                 else:
                     gap_checked += 1
+                    day.gap_checked_transitions += 1
                 # Every silence over the threshold is a gap, however long:
                 # the multi-hour ones are the behaviour this project is about.
                 if elapsed_minutes > GAP_THRESHOLD_MINUTES:
                     gap_count += 1
+                    gap_minutes.append(elapsed_minutes)
+                    day.gaps += 1
+                    day.gap_minutes.append(elapsed_minutes)
                 # The cap applies to the jump check only: after hours out of
                 # coverage, distance / time says nothing about teleporting.
                 if 0 < elapsed_minutes <= JUMP_CHECK_MAX_MINUTES:
                     jump_checked += 1
+                    day.jump_checked_transitions += 1
                     distance_km = _haversine_km(
                         previous.last_lat, previous.last_lon, lat, lon
                     )
                     implied_knots = distance_km / KM_PER_NM / (elapsed_minutes / 60.0)
                     if implied_knots > JUMP_SPEED_THRESHOLD_KNOTS:
                         jump_count += 1
+                        day.jumps += 1
             tracks[mmsi] = _Track(last_ts=ts, last_lat=lat, last_lon=lon)
 
-    def rate(count: int, denominator: int) -> float:
-        return count / denominator if denominator else float("nan")
+    def rate(count: int, denominator: int) -> float | None:
+        return count / denominator if denominator else None
+
+    days = list(hull_days.values())
+    per_hull_day = {
+        "hull_days": len(days),
+        "hull_days_with_a_transition": sum(1 for d in days if d.gap_checked_transitions),
+        "hull_days_with_a_gap": sum(1 for d in days if d.gaps),
+        "gaps_per_hull_day": summarise([float(d.gaps) for d in days]),
+        # Rates only over hull-days that had something to examine.
+        "gap_rate_per_transition": summarise(
+            [d.gaps / d.gap_checked_transitions for d in days if d.gap_checked_transitions]
+        ),
+        "jump_rate_per_transition": summarise(
+            [d.jumps / d.jump_checked_transitions for d in days if d.jump_checked_transitions]
+        ),
+    }
 
     return {
         "file": path,
+        "thresholds": {
+            "gap_minutes": GAP_THRESHOLD_MINUTES,
+            "jump_knots": JUMP_SPEED_THRESHOLD_KNOTS,
+            "jump_check_max_minutes": JUMP_CHECK_MAX_MINUTES,
+        },
         "total_messages": total,
         "distinct_mmsi": len(mmsis),
         "vessel_rows": vessel_rows,
@@ -221,15 +325,47 @@ def measure(path: str) -> dict[str, object]:
         "position_jump_count": jump_count,
         "position_jump_rate_per_transition": rate(jump_count, jump_checked),
         "position_jump_rate_per_vessel_row": rate(jump_count, vessel_rows),
+        "gap_length_minutes": summarise(gap_minutes),
+        "per_hull_day": per_hull_day,
+        "gap_lengths_minutes": sorted(gap_minutes),
+        "hull_days": [
+            {
+                "mmsi": mmsi,
+                "date": date,
+                "first_seen": d.first_seen.isoformat(),
+                "last_seen": d.last_seen.isoformat(),
+                "reports_with_fix": d.reports_with_fix,
+                "no_fix_reports": d.no_fix_reports,
+                "gap_checked_transitions": d.gap_checked_transitions,
+                "gaps": d.gaps,
+                "gap_minutes": d.gap_minutes,
+                "jump_checked_transitions": d.jump_checked_transitions,
+                "jumps": d.jumps,
+            }
+            for (mmsi, date), d in sorted(hull_days.items())
+        ],
     }
 
 
-def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit(f"usage: {sys.argv[0]} <path-to-csv>")
-    result = measure(sys.argv[1])
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Measure AIS noise in a Danish Maritime Authority day file."
+    )
+    parser.add_argument("path", help="Danish AIS day file (CSV)")
+    parser.add_argument(
+        "--json",
+        metavar="PATH",
+        help="also write the full result, with per-gap and per-hull-day lists, as JSON",
+    )
+    args = parser.parse_args(argv)
+    result = measure(args.path)
     for key, value in result.items():
-        print(f"{key}: {value}")
+        if key not in DETAIL_KEYS:
+            print(f"{key}: {value}")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as out:
+            json.dump(result, out, indent=1)
+            out.write("\n")
 
 
 if __name__ == "__main__":
