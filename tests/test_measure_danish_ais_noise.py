@@ -1,0 +1,147 @@
+"""Unit tests for scripts/analysis/measure_danish_ais_noise.py.
+
+The fixture, tests/fixtures/danish_ais_sample.csv, is a 13-row file in the
+Danish Maritime Authority format with known answers. It pins the
+definitions behind the numbers in docs/evidence_log.md:
+
+* Hull A (211000001): a 25-minute gap, then a 7 h 25 min gap to a point
+  about 480 nm away (65 knots if it were checked, so it must not be), then
+  a latitude-91 "no fix" report, then two ordinary one-minute steps.
+* Hull B (211000002): a one-minute step of 0.14 degrees of latitude
+  (about 504 knots), a same-second duplicate, one row with an unparseable
+  timestamp, one with a blank latitude and one older than the row before.
+* One base-station row, which counts for the all-records missing-field rate
+  but never for the vessel-only rates or for transitions.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "analysis"))
+
+import measure_danish_ais_noise as noise  # noqa: E402
+
+FIXTURE = ROOT / "tests" / "fixtures" / "danish_ais_sample.csv"
+
+
+@pytest.fixture(scope="module")
+def result() -> dict[str, Any]:
+    return noise.measure(str(FIXTURE))
+
+
+def _hull_day(result: dict[str, Any], mmsi: str) -> dict[str, Any]:
+    (record,) = [d for d in result["hull_days"] if d["mmsi"] == mmsi]
+    return record
+
+
+def test_row_counts(result: dict[str, Any]) -> None:
+    assert result["total_messages"] == 13
+    assert result["vessel_rows"] == 12
+    assert result["distinct_mmsi"] == 3
+
+
+def test_missing_fields_use_both_bases(result: dict[str, Any]) -> None:
+    # Hull A's six rows and the base station have IMO "Unknown".
+    assert result["missing_rate_all"]["imo"] == pytest.approx(7 / 13)
+    assert result["missing_rate_vessel_only"]["imo"] == pytest.approx(6 / 12)
+
+
+def test_25_minute_gap_counts(result: dict[str, Any]) -> None:
+    assert 25.0 in result["gap_lengths_minutes"]
+
+
+def test_gap_longer_than_the_jump_cap_is_a_gap_but_not_jump_checked(
+    result: dict[str, Any],
+) -> None:
+    assert 445.0 in result["gap_lengths_minutes"]
+    assert 445.0 > noise.JUMP_CHECK_MAX_MINUTES
+    hull_a = _hull_day(result, "211000001")
+    # Four forward transitions, all checked for a gap; the 7 h 25 min one
+    # is the only one not checked for a jump, so its 65 knots never count.
+    assert hull_a["gap_checked_transitions"] == 4
+    assert hull_a["jump_checked_transitions"] == 3
+    assert hull_a["gaps"] == 2
+    assert hull_a["jumps"] == 0
+
+
+def test_no_fix_sentinel_is_excluded_without_a_bogus_jump(result: dict[str, Any]) -> None:
+    assert result["no_fix_count"] == 1
+    hull_a = _hull_day(result, "211000001")
+    assert hull_a["no_fix_reports"] == 1
+    assert hull_a["reports_with_fix"] == 5
+    assert hull_a["jumps"] == 0
+
+
+def test_504_knot_transition_is_a_jump(result: dict[str, Any]) -> None:
+    hull_b = _hull_day(result, "211000002")
+    assert hull_b["jumps"] == 1
+    assert result["position_jump_count"] == 1
+
+
+def test_parse_failures_are_counted(result: dict[str, Any]) -> None:
+    assert result["parse_failures_timestamp"] == 1
+    assert result["parse_failures_coordinates"] == 1
+
+
+def test_pairs_that_do_not_move_forward_are_counted_apart(result: dict[str, Any]) -> None:
+    assert result["same_second_pairs"] == 1
+    assert result["out_of_order_pairs"] == 1
+
+
+def test_rates_use_examined_transitions(result: dict[str, Any]) -> None:
+    # Hull A: 4 gap-checked, 3 jump-checked. Hull B: 1 of each.
+    assert result["gap_checked_transitions"] == 5
+    assert result["jump_checked_transitions"] == 4
+    assert result["ais_gap_count"] == 2
+    assert result["ais_gap_rate_per_transition"] == pytest.approx(2 / 5)
+    assert result["ais_gap_rate_per_vessel_row"] == pytest.approx(2 / 12)
+    assert result["position_jump_rate_per_transition"] == pytest.approx(1 / 4)
+    assert result["position_jump_rate_per_vessel_row"] == pytest.approx(1 / 12)
+
+
+def test_gap_length_percentiles(result: dict[str, Any]) -> None:
+    lengths = result["gap_length_minutes"]
+    assert lengths["count"] == 2
+    assert lengths["max"] == pytest.approx(445.0)
+    # Linear interpolation between 25 and 445.
+    assert lengths["p50"] == pytest.approx(235.0)
+    assert lengths["p90"] == pytest.approx(403.0)
+    assert lengths["p99"] == pytest.approx(440.8)
+
+
+def test_per_hull_day_summary(result: dict[str, Any]) -> None:
+    per_day = result["per_hull_day"]
+    assert per_day["hull_days"] == 2
+    assert per_day["hull_days_with_a_gap"] == 1
+    assert per_day["gaps_per_hull_day"]["max"] == 2
+
+
+def test_percentile_matches_linear_interpolation() -> None:
+    values = [1.0, 2.0, 3.0, 4.0]
+    assert noise.percentile(values, 50) == pytest.approx(2.5)
+    assert noise.percentile(values, 100) == pytest.approx(4.0)
+    assert noise.percentile([7.0], 99) == pytest.approx(7.0)
+    assert noise.percentile([], 50) is None
+
+
+def test_main_writes_json_with_the_lists(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "noise.json"
+    noise.main([str(FIXTURE), "--json", str(out)])
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["gap_lengths_minutes"] == [25.0, 445.0]
+    assert len(data["hull_days"]) == 2
+    printed = capsys.readouterr().out
+    assert "ais_gap_count: 2" in printed
+    # The long lists go to the JSON file only, not the text summary.
+    keys = {line.split(":", 1)[0] for line in printed.splitlines()}
+    assert "gap_lengths_minutes" not in keys
+    assert "hull_days" not in keys
