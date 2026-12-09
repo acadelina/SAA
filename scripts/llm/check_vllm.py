@@ -5,9 +5,9 @@ Operationalises Week 1's done-when criterion in the Milestone 2 plan
 completion to the configured vLLM endpoint and report whether it answered.
 
 vLLM exposes an OpenAI-compatible API, so this just needs the ``openai``
-client pointed at it. The project has no local GPU (see the implementation
-plan's risk table), so in practice ``VLLM_BASE_URL`` points at a rented GPU
-pod's public endpoint rather than localhost.
+client pointed at it. ``VLLM_BASE_URL`` points at a local GPU server or at a
+rented GPU pod's public endpoint; for development it can also point at LM
+Studio, which serves the same API (see README.md).
 
 Usage:
     python -I scripts/llm/check_vllm.py
@@ -16,7 +16,9 @@ Reads VLLM_BASE_URL, VLLM_MODEL and VLLM_API_KEY from the environment
 (see .env.example). Exits non-zero if the endpoint cannot be reached, or if
 it answers with no text or runs out of tokens before finishing
 (``finish_reason == "length"``), or if the reply is anything other than the
-one word asked for. VLLM_CHECK_MAX_TOKENS sets the token budget
+one word asked for, or if the server says the reply came from a different
+model than VLLM_MODEL (LM Studio answers any model name with whichever model
+is loaded). VLLM_CHECK_MAX_TOKENS sets the token budget
 (default 1024, enough for a thinking model to reason and then answer).
 
 Some local "thinking" models (e.g. Qwen3.5 served through LM Studio) emit a
@@ -66,12 +68,29 @@ def check_answer(content: str | None, finish_reason: str | None) -> str | None:
     return None
 
 
+def parse_max_tokens(raw: str | None) -> int:
+    """The token budget from VLLM_CHECK_MAX_TOKENS; ValueError if it is not a positive integer."""
+    if raw is None or not raw.strip():
+        return DEFAULT_MAX_TOKENS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"VLLM_CHECK_MAX_TOKENS must be a whole number, got {raw!r}") from None
+    if value < 1:
+        raise ValueError(f"VLLM_CHECK_MAX_TOKENS must be at least 1, got {value}")
+    return value
+
+
 def main() -> int:
     base_url = os.environ.get("VLLM_BASE_URL")
     model = os.environ.get("VLLM_MODEL")
     api_key = os.environ.get("VLLM_API_KEY", "not-needed-unless-the-server-requires-one")
     reasoning_effort = os.environ.get("VLLM_REASONING_EFFORT")
-    max_tokens = int(os.environ.get("VLLM_CHECK_MAX_TOKENS", DEFAULT_MAX_TOKENS))
+    try:
+        max_tokens = parse_max_tokens(os.environ.get("VLLM_CHECK_MAX_TOKENS"))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     if not base_url or not model:
         print(
@@ -99,13 +118,23 @@ def main() -> int:
         print(f"FAIL: the LLM did not answer: {exc}", file=sys.stderr)
         return 1
 
+    # vLLM echoes the served model name; LM Studio silently substitutes the
+    # loaded model for an unknown one, so a typo in VLLM_MODEL would pass.
+    if response.model != model:
+        print(
+            f"FAIL: asked for model {model!r} but the server answered with "
+            f"{response.model!r}; set VLLM_MODEL to the model the server serves",
+            file=sys.stderr,
+        )
+        return 1
+
     choice = response.choices[0]
     answer = choice.message.content
     problem = check_answer(answer, choice.finish_reason)
     if problem is not None:
         print(f"FAIL: no usable answer: {problem}; got {answer!r}", file=sys.stderr)
         return 1
-    print(f"PASS: the LLM answered: {answer!r}")
+    print(f"PASS: {response.model!r} answered: {answer!r}")
     return 0
 
 

@@ -2,8 +2,8 @@
 
 This is **not** the project's real serving stack. Section 4 of the Milestone
 2 plan calls for vLLM serving a ~14B model (Qwen3-14B or Ministral 3 14B) on
-a GPU; this project has none, so the real stack runs on a rented GPU pod (see
-the "Local LLM (vLLM)" section of README.md). This script exists so
+a GPU, local or rented (see the "Local LLM (vLLM)" section of README.md).
+This script exists so
 development that only needs *some* model answering through the same
 OpenAI-compatible API can happen for free, on a laptop CPU, before anyone
 pays for a GPU: trying prompts, exercising ``scripts/llm/check_vllm.py``, and
@@ -40,27 +40,59 @@ DEFAULT_MODEL = os.environ.get("LOCAL_LLM_MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
 DEFAULT_PORT = int(os.environ.get("LOCAL_LLM_PORT", "1235"))
 
 
-def count_tokens(tokenizer: Any, messages: list[dict[str, Any]], reply: str) -> tuple[int, int]:
-    """Prompt and completion token counts, as the model's tokenizer sees them.
+def generate_reply(
+    tokenizer: Any,
+    model: Any,
+    messages: list[dict[str, Any]],
+    max_new_tokens: int,
+    temperature: float,
+) -> tuple[str, int, list[int]]:
+    """Generate one reply: its text, the prompt length and the generated token ids.
 
-    The prompt is counted after the chat template is applied, which is what
-    the model actually reads. return_dict=False keeps the result a plain list
-    of ids on transformers versions that default to a dict.
+    Both counts come from the token ids the model actually read and produced,
+    not from re-encoding the decoded text, which can differ (special tokens
+    are dropped when decoding, and a re-encoding need not match the ids
+    generated).
     """
-    prompt_ids = tokenizer.apply_chat_template(
-        messages, add_generation_prompt=True, tokenize=True, return_dict=False
+    inputs = tokenizer.apply_chat_template(
+        messages, add_generation_prompt=True, return_dict=True, return_tensors="pt"
     )
-    completion_ids = tokenizer.encode(reply, add_special_tokens=False)
-    return len(prompt_ids), len(completion_ids)
+    prompt_tokens = int(inputs["input_ids"].shape[-1])
+    output = model.generate(
+        **inputs,
+        max_new_tokens=max_new_tokens,
+        do_sample=temperature > 0,
+        temperature=temperature if temperature > 0 else None,
+        pad_token_id=tokenizer.eos_token_id,
+    )
+    new_ids = [int(i) for i in output[0][prompt_tokens:].tolist()]
+    reply = tokenizer.decode(new_ids, skip_special_tokens=True)
+    return reply, prompt_tokens, new_ids
+
+
+def eos_ids(model: Any, tokenizer: Any) -> set[int]:
+    """The ids that end generation: the model's generation config, else the tokenizer's."""
+    configured = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    if configured is None:
+        configured = tokenizer.eos_token_id
+    if configured is None:
+        return set()
+    if isinstance(configured, int):
+        return {configured}
+    return {int(i) for i in configured}
+
+
+def finish_reason(new_ids: list[int], stop_ids: set[int], max_new_tokens: int) -> str:
+    """stop if the model ended on its own, length if it ran out of budget."""
+    if new_ids and new_ids[-1] in stop_ids:
+        return "stop"
+    return "length" if len(new_ids) >= max_new_tokens else "stop"
 
 
 def completion_response(
-    model: str, reply: str, prompt_tokens: int, completion_tokens: int, max_new_tokens: int
+    model: str, reply: str, prompt_tokens: int, completion_tokens: int, finish: str
 ) -> dict[str, Any]:
     """An OpenAI chat-completion body with real usage and finish_reason."""
-    # Generation stops early at end-of-sequence; using the whole budget means
-    # it was cut off, which clients such as check_vllm.py treat as a failure.
-    finish_reason = "length" if completion_tokens >= max_new_tokens else "stop"
     return {
         "id": f"local-{uuid.uuid4().hex[:12]}",
         "object": "chat.completion",
@@ -70,7 +102,7 @@ def completion_response(
             {
                 "index": 0,
                 "message": {"role": "assistant", "content": reply},
-                "finish_reason": finish_reason,
+                "finish_reason": finish,
             }
         ],
         "usage": {
@@ -88,13 +120,14 @@ def create_app(model: str = DEFAULT_MODEL) -> FastAPI:
     (for tests, or under ``uvicorn --reload``) needs neither.
     """
     from fastapi import FastAPI
-    from transformers import pipeline
+    from transformers import AutoModelForCausalLM, AutoTokenizer
 
     state: dict[str, Any] = {}
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        state["generator"] = pipeline("text-generation", model=model, device="cpu")
+        state["tokenizer"] = AutoTokenizer.from_pretrained(model)
+        state["model"] = AutoModelForCausalLM.from_pretrained(model)  # CPU by default
         yield
         state.clear()
 
@@ -103,22 +136,16 @@ def create_app(model: str = DEFAULT_MODEL) -> FastAPI:
     @app.post("/v1/chat/completions")
     def chat_completions(body: dict[str, Any]) -> dict[str, Any]:
         """Just enough of the OpenAI chat-completions shape for the openai client."""
-        generator = state["generator"]
+        tokenizer, llm = state["tokenizer"], state["model"]
         messages = body.get("messages", [])
         max_new_tokens = int(body.get("max_tokens") or 64)
         temperature = float(body.get("temperature") or 0.0)
 
-        output = generator(
-            messages,
-            max_new_tokens=max_new_tokens,
-            do_sample=temperature > 0,
-            temperature=temperature if temperature > 0 else None,
-            pad_token_id=generator.tokenizer.eos_token_id,
+        reply, prompt_tokens, new_ids = generate_reply(
+            tokenizer, llm, messages, max_new_tokens, temperature
         )
-        reply = output[0]["generated_text"][-1]["content"]
-
-        prompt_tokens, completion_tokens = count_tokens(generator.tokenizer, messages, reply)
-        return completion_response(model, reply, prompt_tokens, completion_tokens, max_new_tokens)
+        finish = finish_reason(new_ids, eos_ids(llm, tokenizer), max_new_tokens)
+        return completion_response(model, reply, prompt_tokens, len(new_ids), finish)
 
     return app
 
