@@ -14,6 +14,9 @@ A simulated port-state-control office: every simulated day, a local LLM agent ch
 | Simulator rules (catch, adaptation, seeds) | [docs/specs/simulation_rules.md](docs/specs/simulation_rules.md) |
 | Time split backtest of the churn signal (design, results, data) | [docs/backtest/](docs/backtest/) |
 | Source of every number in the plan | [docs/evidence_log.md](docs/evidence_log.md) |
+| Every experiment run, with its design and outcome | [docs/experiments/](docs/experiments/README.md) |
+| Decisions and why they were taken | [docs/decisions.md](docs/decisions.md) |
+| Where the project stands against the plan | [docs/status.md](docs/status.md) |
 | How we work (branches, commits, what never to commit) | [docs/team_workflow.md](docs/team_workflow.md) |
 
 Diagram sources (Mermaid) are in [docs/diagrams/](docs/diagrams/). To re-render one:
@@ -45,7 +48,7 @@ Run Simulator v1 (fleet and AIS stream only; see `docs/specs/simulation_rules.md
 set -a; . ./.env; set +a
 .venv/bin/python -m shifting_hulls.simulator --seed 2001 --days 30
 ```
-`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Only the AIS stream is produced today: the compliance and inspection-result streams, and the daily decision loop, are later milestones.
+`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Before day 0 the simulator publishes each hull's warm-start identity history, dated in the past, so the churn baseline has something to rank on from the first day; `--no-history` skips it. Only the AIS stream is produced today: the compliance and inspection-result streams, and the daily decision loop, are later milestones.
 
 Once AIS data for a day has reached `clean_ais`, turn it into a logged plan - Week 2's thin vertical slice:
 ```sh
@@ -58,6 +61,8 @@ Integration tests exercise the real PostgreSQL and Redis through an isolated Doc
 ```sh
 make test-integration
 ```
+
+Every pull request runs `make install`, `make lint`, `make test` and `make test-integration` in CI (`.github/workflows/ci.yml`), so a red check means one of those failed on a clean machine.
 
 The churn backtest in `docs/backtest/` needs two external exports and a Global Fishing Watch token, all of which stay out of the repository. Its unit tests run as part of `make test` and need neither. See [docs/backtest/data_access.md](docs/backtest/data_access.md) for the setup; once the data is in place:
 ```sh

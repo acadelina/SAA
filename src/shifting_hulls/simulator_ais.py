@@ -95,7 +95,7 @@ def _active_mmsi_for_message(hull: Hull, rng: random.Random) -> str:
     return hull.mmsi
 
 
-def _message(
+def make_message(
     hull: Hull,
     ts: datetime,
     lat: float,
@@ -104,6 +104,11 @@ def _message(
     rng: random.Random,
     config: SimulatorConfig,
 ) -> dict[str, object]:
+    """Build one AIS message for ``hull``, applying the missing-field rates.
+
+    Shared with ``simulator_history`` so warm-start records are the same shape
+    and carry the same missing values as a live day's messages.
+    """
     return {
         "ts": ts.isoformat(),
         "mmsi": mmsi,
@@ -166,6 +171,6 @@ def generate_day(
                 lat, lon = hull.lat, hull.lon
 
             mmsi = _active_mmsi_for_message(hull, rng)
-            messages.append(_message(hull, ts, lat, lon, mmsi, rng, config))
+            messages.append(make_message(hull, ts, lat, lon, mmsi, rng, config))
 
     return messages
