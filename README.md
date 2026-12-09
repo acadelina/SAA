@@ -91,7 +91,7 @@ The resolver and the decision agent share one LLM, served by vLLM (Section 4 of 
    - `HUGGING_FACE_HUB_TOKEN` as an environment variable if the model's Hugging Face repo requires accepting a licence.
 3. Wait for the pod's logs to show the Uvicorn server is up, then note its public endpoint URL.
 4. Put that URL and the model id in `.env` (copy from `.env.example`): `VLLM_BASE_URL`, `VLLM_MODEL`, and `VLLM_API_KEY` only if you started the server with `--api-key`.
-5. Confirm it answers — this is Week 1's "done when" check:
+5. Confirm it answers — this is Week 1's "done when" check. It asks for exactly the word "ready" and passes only if that is the reply; it fails (exit 1) on an empty reply, a reply cut off by the token budget (`finish_reason` `length`), or any other text. The budget is 1024 tokens by default (`VLLM_CHECK_MAX_TOKENS`), enough for a thinking model to reason first:
    ```sh
    set -a; . ./.env; set +a
    .venv/bin/python -I scripts/llm/check_vllm.py
@@ -100,16 +100,16 @@ The resolver and the decision agent share one LLM, served by vLLM (Section 4 of 
 
 **Free local stand-ins, no GPU and no account needed.** Neither option below is the real candidate model (Qwen3-14B / Ministral 3 14B) — use them to develop and sanity-check against, not to draw any conclusion about the real model's behaviour.
 
-*Option A: LM Studio (recommended — no Python build issues, closer-to-real-size models).* Install LM Studio yourself from lmstudio.ai, download a model through its model browser, and start its local server (Developer / Local Server tab). It speaks the OpenAI API natively, so just set `VLLM_BASE_URL`/`VLLM_MODEL` in `.env` to its address and the model id shown in its picker — `.env.example`'s defaults (port `1235`, `qwen2.5-3b-instruct`) already match one such setup. Measured on an i5-8350U laptop (no GPU): ~3-4 tok/s, 11-25s to load a model.
+*Option A: LM Studio (recommended — no Python build issues, closer-to-real-size models).* Install LM Studio yourself from lmstudio.ai, download a model through its model browser, and start its local server (Developer / Local Server tab). LM Studio is not vLLM, but it serves the same OpenAI-compatible API, so it works as a free stand-in: set `VLLM_BASE_URL`/`VLLM_MODEL` in `.env` to its address and the model id shown in its picker — `.env.example`'s defaults (LM Studio's default port `1234`, `qwen2.5-3b-instruct`) already match one such setup. Measured on an i5-8350U laptop (no GPU): ~3-4 tok/s, 11-25s to load a model (see [docs/evidence_log.md](docs/evidence_log.md)). `check_vllm.py` passes against LM Studio serving `qwen/qwen3-8b`, with reasoning on or off.
 
 Two things worth knowing from that measurement:
 - **"Thinking" models reason by default.** A Qwen3.5-4B test spent 187 of 200 generated tokens on reasoning before answering — 56 seconds for one sentence. Set `VLLM_REASONING_EFFORT=none` in `.env` (passed through as the OpenAI `reasoning_effort` field; `check_vllm.py` and future client code should do the same) or toggle thinking off in LM Studio's chat UI. Non-thinking models like Qwen2.5-3B are unaffected either way.
 - **Qwen2.5-3B vs Qwen3.5-4B trade-off:** 3B is snappier for plain chat/rewrites since it never reasons; 4B is better on quality, tool use and long context once `reasoning_effort=none` is set. Qwen3.5-2B Q4_K_M (~1.6 GB) is a smaller, faster option if 3-4 tok/s is too slow for iterating.
 
-*Option B: `scripts/llm/serve_local.py`, a tiny script-only server.* No GUI app, pure `pip install`, but hit real friction building the larger llama.cpp-based stack on Windows (260-character path limit), so it falls back to a very small `transformers` model (`Qwen/Qwen2.5-0.5B-Instruct`, ~1 GB) — noticeably weaker than LM Studio's options, mainly useful where a GUI app isn't an option (e.g. a CI runner).
+*Option B: `scripts/llm/serve_local.py`, a tiny script-only server.* No GUI app, pure `pip install`, but hit real friction building the larger llama.cpp-based stack on Windows (260-character path limit), so it falls back to a very small `transformers` model (`Qwen/Qwen2.5-0.5B-Instruct`, ~1 GB download) — noticeably weaker than LM Studio's options, mainly useful where a GUI app isn't an option (e.g. a CI runner). It listens on port `1235`, next to LM Studio's `1234`, so both can run at once; `LOCAL_LLM_MODEL` and `LOCAL_LLM_PORT` override the model and port. The model loads when the server starts, not on import. Its CPU speed has not been measured; the ~3-4 tok/s above is for a 3-4B model, and this one is about six times smaller, so expect it to be faster and much less capable. Larger models through this script are slow on a CPU: `transformers` runs unquantized weights, so the 3B model would be a ~6 GB download and likely slower than the same model quantized in LM Studio.
 ```sh
 .venv/bin/pip install -e ".[local-llm]"
 .venv/bin/python -I scripts/llm/serve_local.py &
-VLLM_BASE_URL=http://127.0.0.1:8000/v1 VLLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
+VLLM_BASE_URL=http://127.0.0.1:1235/v1 VLLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
     .venv/bin/python -I scripts/llm/check_vllm.py
 ```

@@ -67,3 +67,14 @@ Code in `scripts/backtest/`, design fixed before any control was fetched in [doc
 | AUC of the same features over full history, no cutoff | 0.84 overall, 0.78 within tankers | Same features, cutoff removed | Exploratory, run after the main result | Reproduces the pilot's 0.84 and 0.77. The pilot cohort was 149 hulls per side, this one is 182 and 766, so the match is descriptive rather than a replication |
 | Prospective AUC of a logistic model on all features, temporal holdout | 0.78 all hulls, 0.64 tankers | Same | Train on positives listed 2024-06 to 2024-12, test on those listed 2025-02 | Only positives are split by date, so this is a weak temporal test |
 | Rows classified as tankers among positives against controls | 182 of 182 against 121 of 766 | Same | GFW vessel class containing "tanker" | The all-hull comparison partly measures ship type, not churn |
+
+## Local LLM stand-ins (our own measurement, not the real serving stack)
+
+Free OpenAI-compatible servers used to develop against before the vLLM GPU pod of Section 4 exists. LM Studio is not vLLM and none of these models is a 14B candidate, so these figures say nothing about the real model's speed or quality. Setup in the "Local LLM (vLLM)" section of the README.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Generation speed without a GPU | About 3 to 4 tokens per second | Team measurement, PR #6 | Qwen2.5-3B and Qwen3.5-4B in LM Studio on an Intel Core i5-8350U laptop, CPU only | One laptop; LM Studio's runtime with quantized weights, not vLLM |
+| Model load time without a GPU | 11 to 25 s | Team measurement, PR #6 | Same laptop, loading a model in LM Studio | Same |
+| Reasoning share of a thinking model's reply | 187 of 200 generated tokens, 56 s for one sentence | Team measurement, PR #6 | Qwen3.5-4B in LM Studio on the same laptop, reasoning left on | One prompt; `reasoning_effort=none` removes it |
+| Reasoning tokens before a one-word reply | 245 to 382 tokens | Our measurement, 3 calls | Qwen3-8B in LM Studio on a laptop with an RTX 5070 Ti, prompt "Reply with exactly one word: ready.", `temperature=0` | Why `check_vllm.py` now asks for up to 1024 tokens; with `reasoning_effort=none` the same reply took 2 tokens |
