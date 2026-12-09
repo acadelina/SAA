@@ -71,14 +71,14 @@ python -I scripts/backtest/run.py fetch  --work work --cohort work/cohort.json
 make backtest
 ```
 
-Danish AIS noise (missing fields, no-fix rate, gaps, position jumps - see `docs/evidence_log.md`) is measured from a real day file, which also stays out of the repository (`data/` is gitignored). List what the provider actually has before picking a day - real files lag the plan's placeholder dates:
+Danish AIS noise (missing fields, no-fix rate, gaps and gap lengths, position jumps - see `docs/evidence_log.md`) is measured from a real day file, which also stays out of the repository (`data/` is gitignored). List what the provider actually has before picking a day - real files lag the plan's placeholder dates:
 ```sh
 curl "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com/?list-type=2&prefix=2025" | grep -o '<Key>[^<]*</Key>'
 curl -o data/danish_ais/aisdk-<date>.zip "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com/<year>/aisdk-<date>.zip"
 unzip data/danish_ais/aisdk-<date>.zip -d data/danish_ais/
-python -I scripts/analysis/measure_danish_ais_noise.py data/danish_ais/aisdk-<date>.csv
+python -I scripts/analysis/measure_danish_ais_noise.py data/danish_ais/aisdk-<date>.csv --json data/danish_ais/noise-<date>.json
 ```
-One day is ~550-600 MB zipped, ~3 GB unzipped, and takes several minutes to process (one single pass over 16-17 million rows).
+One day is ~550-600 MB zipped, ~3 GB unzipped, and takes several minutes to process (one single pass over 16-17 million rows). The text summary goes to stdout; `--json` (optional) also writes every number plus the sorted gap lengths and one record per hull-day, for fitting a gap model.
 
 ### Local LLM (vLLM)
 
