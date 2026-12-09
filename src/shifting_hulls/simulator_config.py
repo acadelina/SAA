@@ -78,10 +78,13 @@ class SimulatorConfig:
     # still carries MMSI, IMO and name (only the position is a sentinel),
     # while ais_off_prob drops the whole message, identity evidence included.
     ais_off_prob: float = 0.0063
-    # Matches the position-jump rate measured on real Danish AIS directly:
-    # both are a rate per consecutive-message transition, so the mapping is
-    # exact, unlike ais_off_prob above.
-    position_jump_prob: float = 0.00117
+    # Matches the position-jump rate measured on real Danish AIS per
+    # examined consecutive-message transition, the same unit as this
+    # per-message probability. Caveat: most of the measured jumps are under
+    # 100 m over one to five seconds (GPS scatter at one-second timestamp
+    # resolution), while a jump here is a random position anywhere on the
+    # globe; issue #14 is to refit this.
+    position_jump_prob: float = 0.00123
 
     # Measured marginals (plan Section 2.1 and 2.3; simulation_rules.md
     # Section 5). MMSI churn is per vessel-year; the generator converts it to

@@ -17,7 +17,7 @@ clean_tanker_rate: 0.15
 
 messages_per_hull_per_day: 20
 ais_off_prob: 0.0063
-position_jump_prob: 0.00117
+position_jump_prob: 0.00123
 
 shadow_mmsi_churn_per_year: 0.65
 clean_mmsi_churn_per_year: 0.18
