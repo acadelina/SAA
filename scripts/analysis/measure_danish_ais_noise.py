@@ -49,6 +49,11 @@ down, so they are fixed here rather than left implicit):
   at most six hours (JUMP_CHECK_MAX_MINUTES) are checked for a jump: after
   hours out of coverage, distance over time says nothing about a position
   error. Such a long interval still counts as a gap.
+* Rates. Gap and jump rates are reported per transition actually examined
+  (a pair of consecutive same-MMSI vessel reports with valid fixes and a
+  forward-moving timestamp; for jumps, also at most six hours apart) and,
+  for comparison with the first run, per vessel row. The per-transition
+  rate is the one to quote.
 """
 
 from __future__ import annotations
@@ -92,6 +97,15 @@ def measure(path: str) -> dict[str, object]:
     mmsis: set[str] = set()
     gap_count = 0
     jump_count = 0
+    # Denominators for the gap and jump rates: consecutive same-MMSI pairs
+    # that were actually compared, as opposed to every vessel row (which
+    # also holds each MMSI's first report, no-fix rows and parse failures).
+    gap_checked = 0
+    jump_checked = 0
+    # Pairs whose timestamp does not move forward (duplicate reports in the
+    # same second, or out-of-order rows): neither checked for a gap nor
+    # for a jump.
+    non_increasing = 0
     no_fix_count = 0
     tracks: dict[str, _Track] = {}
 
@@ -150,6 +164,10 @@ def measure(path: str) -> dict[str, object]:
             previous = tracks.get(mmsi)
             if previous is not None:
                 elapsed_minutes = (ts - previous.last_ts).total_seconds() / 60.0
+                if elapsed_minutes <= 0:
+                    non_increasing += 1
+                else:
+                    gap_checked += 1
                 # Every silence over the threshold is a gap, however long:
                 # the multi-hour ones are the behaviour this project is about.
                 if elapsed_minutes > GAP_THRESHOLD_MINUTES:
@@ -157,6 +175,7 @@ def measure(path: str) -> dict[str, object]:
                 # The cap applies to the jump check only: after hours out of
                 # coverage, distance / time says nothing about teleporting.
                 if 0 < elapsed_minutes <= JUMP_CHECK_MAX_MINUTES:
+                    jump_checked += 1
                     distance_km = _haversine_km(
                         previous.last_lat, previous.last_lon, lat, lon
                     )
@@ -179,9 +198,14 @@ def measure(path: str) -> dict[str, object]:
         },
         "no_fix_count": no_fix_count,
         "no_fix_rate_per_vessel_row": rate(no_fix_count, vessel_rows),
+        "non_increasing_timestamp_pairs": non_increasing,
+        "gap_checked_transitions": gap_checked,
         "ais_gap_count": gap_count,
+        "ais_gap_rate_per_transition": rate(gap_count, gap_checked),
         "ais_gap_rate_per_vessel_row": rate(gap_count, vessel_rows),
+        "jump_checked_transitions": jump_checked,
         "position_jump_count": jump_count,
+        "position_jump_rate_per_transition": rate(jump_count, jump_checked),
         "position_jump_rate_per_vessel_row": rate(jump_count, vessel_rows),
     }
 
