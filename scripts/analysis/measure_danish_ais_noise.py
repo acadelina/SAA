@@ -35,14 +35,20 @@ down, so they are fixed here rather than left implicit):
   would inflate the rate without being a vessel-reporting problem.
 * AIS gap. More than 15 minutes between two consecutive messages from the
   same MMSI (chosen as several times a typical Class A reporting interval,
-  not a measured threshold).
+  not a measured threshold). Every such interval counts, however long: a
+  multi-hour silence is a gap, not noise to discard. Only silences between
+  two messages inside the file are seen; one that runs past midnight at
+  either end of the day is not.
 * Position jump. Consecutive messages from the same MMSI whose implied
   speed (great-circle distance divided by elapsed time) exceeds 60 knots -
   well above the AIS SOG field's own maximum of 102.2, chosen as "clearly
   impossible for a ship," not a tight physical bound. Latitude 91 (AIS's own
   "no position fix" sentinel, found in this file paired with longitude 0) is
   excluded first: treating it as a real position turned every transition in
-  and out of it into a bogus multi-million-knot "jump."
+  and out of it into a bogus multi-million-knot "jump." Only intervals of
+  at most six hours (JUMP_CHECK_MAX_MINUTES) are checked for a jump: after
+  hours out of coverage, distance over time says nothing about a position
+  error. Such a long interval still counts as a gap.
 """
 
 from __future__ import annotations
@@ -55,6 +61,8 @@ from datetime import datetime
 
 GAP_THRESHOLD_MINUTES = 15.0
 JUMP_SPEED_THRESHOLD_KNOTS = 60.0
+# Longest interval checked for a position jump (gaps are counted at any length).
+JUMP_CHECK_MAX_MINUTES = 6 * 60.0
 EARTH_RADIUS_KM = 6371.0
 KM_PER_NM = 1.852
 
@@ -142,9 +150,13 @@ def measure(path: str) -> dict[str, object]:
             previous = tracks.get(mmsi)
             if previous is not None:
                 elapsed_minutes = (ts - previous.last_ts).total_seconds() / 60.0
-                if 0 < elapsed_minutes <= GAP_THRESHOLD_MINUTES * 24:
-                    if elapsed_minutes > GAP_THRESHOLD_MINUTES:
-                        gap_count += 1
+                # Every silence over the threshold is a gap, however long:
+                # the multi-hour ones are the behaviour this project is about.
+                if elapsed_minutes > GAP_THRESHOLD_MINUTES:
+                    gap_count += 1
+                # The cap applies to the jump check only: after hours out of
+                # coverage, distance / time says nothing about teleporting.
+                if 0 < elapsed_minutes <= JUMP_CHECK_MAX_MINUTES:
                     distance_km = _haversine_km(
                         previous.last_lat, previous.last_lon, lat, lon
                     )
