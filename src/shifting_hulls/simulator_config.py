@@ -105,15 +105,15 @@ class SimulatorConfig:
     history_messages_per_mmsi: int = 4
 
     # Missing or placeholder AIS fields, measured on one day of real Danish
-    # AIS, restricted to Class A/B vessel reports (docs/evidence_log.md) -
-    # this simulator only emits vessel-type messages, never base stations or
-    # aids to navigation, so the vessel-only figures are the comparable ones.
+    # AIS, restricted to Class A/B vessel reports, SAR aircraft excluded
+    # (docs/evidence_log.md) - this simulator only emits vessel-type messages,
+    # never base stations or aids to navigation, so the vessel-only figures are the comparable ones.
     # ``nav_status`` has no real "missing" value in the schema (it is a
     # required 0-15 code), so the generator uses AIS code 15, "not defined",
     # as the placeholder for a missing reading.
-    draft_missing_rate: float = 0.207
-    nav_status_missing_rate: float = 0.087
-    imo_missing_rate: float = 0.371
+    draft_missing_rate: float = 0.205
+    nav_status_missing_rate: float = 0.088
+    imo_missing_rate: float = 0.369
 
     @property
     def n_shadow(self) -> int:

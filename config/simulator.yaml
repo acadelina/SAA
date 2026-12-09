@@ -30,6 +30,6 @@ warm_start_min_age_years: 1.0
 warm_start_max_age_years: 14.0
 history_messages_per_mmsi: 4
 
-draft_missing_rate: 0.207
-nav_status_missing_rate: 0.087
-imo_missing_rate: 0.371
+draft_missing_rate: 0.205
+nav_status_missing_rate: 0.088
+imo_missing_rate: 0.369
