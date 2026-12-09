@@ -59,6 +59,12 @@ down, so they are fixed here rather than left implicit):
   at most six hours (JUMP_CHECK_MAX_MINUTES) are checked for a jump: after
   hours out of coverage, distance over time says nothing about a position
   error. Such a long interval still counts as a gap.
+* Jump breakdown. Checked transitions and jumps are also counted by the
+  interval between the two reports, and jumps by the distance between
+  them. Timestamps have one-second resolution, so over a one- or
+  two-second interval a few tens of metres of GPS scatter already exceed
+  60 knots; the breakdown shows how much of the jump count is that kind of
+  scatter rather than a real displaced position.
 * Rates. Gap and jump rates are reported per transition actually examined
   (a pair of consecutive same-MMSI vessel reports with valid fixes and a
   forward-moving timestamp; for jumps, also at most six hours apart) and,
@@ -105,6 +111,27 @@ def is_sar_aircraft(mmsi: str) -> bool:
 
 #: Percentiles reported for every distribution.
 PERCENTILES = (50, 90, 99)
+
+#: Upper bounds of the buckets that position jumps are broken down by: the
+#: interval between the two reports (seconds) and the distance between them
+#: (km). Each bound is inclusive ("1-5 s" is over 1 and at most 5 seconds);
+#: the last bucket of each is open-ended.
+INTERVAL_BUCKETS_SECONDS = (1, 5, 30, 300)
+DISTANCE_BUCKETS_KM = (0.1, 1.0, 10.0)
+
+
+def _bucket(value: float, bounds: tuple[float, ...], unit: str) -> str:
+    lower = 0.0
+    for upper in bounds:
+        if value <= upper:
+            return f"{lower:g}-{upper:g} {unit}"
+        lower = upper
+    return f">{lower:g} {unit}"
+
+
+def _empty_buckets(bounds: tuple[float, ...], unit: str) -> dict[str, int]:
+    edges = [*bounds, bounds[-1] + 1]
+    return {_bucket(edge, bounds, unit): 0 for edge in edges}
 
 #: Result keys that hold per-gap or per-hull-day lists: written by --json,
 #: left out of the text summary.
@@ -189,6 +216,9 @@ def measure(path: str) -> dict[str, object]:
     # also holds each MMSI's first report, no-fix rows and parse failures).
     gap_checked = 0
     jump_checked = 0
+    checked_by_interval = _empty_buckets(INTERVAL_BUCKETS_SECONDS, "s")
+    jumps_by_interval = _empty_buckets(INTERVAL_BUCKETS_SECONDS, "s")
+    jumps_by_distance = _empty_buckets(DISTANCE_BUCKETS_KM, "km")
     # Pairs whose timestamp does not move forward, neither checked for a gap
     # nor for a jump: two reports in the same second (timestamps have
     # one-second resolution, so elapsed time is zero and speed undefined),
@@ -285,6 +315,8 @@ def measure(path: str) -> dict[str, object]:
                 # coverage, distance / time says nothing about teleporting.
                 if 0 < elapsed_minutes <= JUMP_CHECK_MAX_MINUTES:
                     jump_checked += 1
+                    interval = _bucket(elapsed_minutes * 60.0, INTERVAL_BUCKETS_SECONDS, "s")
+                    checked_by_interval[interval] += 1
                     day.jump_checked_transitions += 1
                     distance_km = _haversine_km(
                         previous.last_lat, previous.last_lon, lat, lon
@@ -292,6 +324,10 @@ def measure(path: str) -> dict[str, object]:
                     implied_knots = distance_km / KM_PER_NM / (elapsed_minutes / 60.0)
                     if implied_knots > JUMP_SPEED_THRESHOLD_KNOTS:
                         jump_count += 1
+                        jumps_by_interval[interval] += 1
+                        jumps_by_distance[
+                            _bucket(distance_km, DISTANCE_BUCKETS_KM, "km")
+                        ] += 1
                         day.jumps += 1
             tracks[mmsi] = _Track(last_ts=ts, last_lat=lat, last_lon=lon)
 
@@ -341,6 +377,9 @@ def measure(path: str) -> dict[str, object]:
         "position_jump_count": jump_count,
         "position_jump_rate_per_transition": rate(jump_count, jump_checked),
         "position_jump_rate_per_vessel_row": rate(jump_count, vessel_rows),
+        "jump_checked_transitions_by_interval": checked_by_interval,
+        "position_jumps_by_interval": jumps_by_interval,
+        "position_jumps_by_distance": jumps_by_distance,
         "gap_length_minutes": summarise(gap_minutes),
         "per_hull_day": per_hull_day,
         "gap_lengths_minutes": sorted(gap_minutes),

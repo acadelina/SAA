@@ -94,6 +94,23 @@ def test_sar_aircraft_labelled_class_a_is_not_a_vessel(result: dict[str, Any]) -
     assert result["position_jump_count"] == 1
 
 
+def test_jumps_are_broken_down_by_interval_and_distance(result: dict[str, Any]) -> None:
+    # Bucket bounds are inclusive at the top: "30-300 s" is (30, 300].
+    # Checked: hull A's 120 s and 60 s steps and hull B's 60 s step, plus
+    # hull A's 25-minute gap; the 7 h 25 min interval is not checked.
+    assert result["jump_checked_transitions_by_interval"] == {
+        "0-1 s": 0,
+        "1-5 s": 0,
+        "5-30 s": 0,
+        "30-300 s": 3,
+        ">300 s": 1,
+    }
+    assert result["position_jumps_by_interval"]["30-300 s"] == 1
+    # Hull B's 504-knot step covers about 15.6 km.
+    assert result["position_jumps_by_distance"][">10 km"] == 1
+    assert sum(result["position_jumps_by_distance"].values()) == 1
+
+
 def test_parse_failures_are_counted(result: dict[str, Any]) -> None:
     assert result["parse_failures_timestamp"] == 1
     assert result["parse_failures_coordinates"] == 1
