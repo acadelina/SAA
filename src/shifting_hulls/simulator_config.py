@@ -74,6 +74,9 @@ class SimulatorConfig:
     # consecutive reports - a threshold that assumes reporting every few
     # seconds, far more often than this simulator's messages_per_hull_per_day
     # models, so it does not map onto a single per-slot probability here.
+    # One difference is accepted at this granularity: a real no-fix report
+    # still carries MMSI, IMO and name (only the position is a sentinel),
+    # while ais_off_prob drops the whole message, identity evidence included.
     ais_off_prob: float = 0.0063
     # Matches the position-jump rate measured on real Danish AIS directly:
     # both are a rate per consecutive-message transition, so the mapping is
