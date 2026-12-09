@@ -54,6 +54,9 @@ down, so they are fixed here rather than left implicit):
   forward-moving timestamp; for jumps, also at most six hours apart) and,
   for comparison with the first run, per vessel row. The per-transition
   rate is the one to quote.
+* Parse failures. A vessel row whose timestamp or coordinates do not parse
+  is left out of the transition logic and counted (timestamp first, then
+  coordinates), so the number skipped is printed rather than hidden.
 """
 
 from __future__ import annotations
@@ -107,6 +110,10 @@ def measure(path: str) -> dict[str, object]:
     # for a jump.
     non_increasing = 0
     no_fix_count = 0
+    # Vessel rows dropped from the transition logic because a field did
+    # not parse; counted so the skip is visible rather than silent.
+    bad_timestamp = 0
+    bad_coordinates = 0
     tracks: dict[str, _Track] = {}
 
     with open(path, newline="", encoding="utf-8", errors="replace") as handle:
@@ -145,9 +152,14 @@ def measure(path: str) -> dict[str, object]:
             if not is_vessel:
                 continue
             try:
-                lat, lon = float(row["Latitude"]), float(row["Longitude"])
                 ts = datetime.strptime(row["Timestamp"], "%d/%m/%Y %H:%M:%S")
             except ValueError:
+                bad_timestamp += 1
+                continue
+            try:
+                lat, lon = float(row["Latitude"]), float(row["Longitude"])
+            except ValueError:
+                bad_coordinates += 1
                 continue
 
             # lat = 91 (sometimes paired with lon = 0) is AIS's own "no
@@ -196,6 +208,8 @@ def measure(path: str) -> dict[str, object]:
         "missing_rate_vessel_only": {
             k: rate(v, vessel_rows) for k, v in missing_vessel.items()
         },
+        "parse_failures_timestamp": bad_timestamp,
+        "parse_failures_coordinates": bad_coordinates,
         "no_fix_count": no_fix_count,
         "no_fix_rate_per_vessel_row": rate(no_fix_count, vessel_rows),
         "non_increasing_timestamp_pairs": non_increasing,
