@@ -38,6 +38,11 @@ down, so they are fixed here rather than left implicit):
   every record, and restricted to Class A/B vessel reports, since base
   stations, AtoN and SAR aircraft structurally never carry these fields and
   would inflate the rate without being a vessel-reporting problem.
+* Vessel reports. "Type of mobile" Class A or Class B, except MMSIs of the
+  form 111MIDxxx, which ITU-R M.585 reserves for SAR aircraft: the Danish
+  file labels some of those Class A, and an aircraft's real speed of 50 to
+  150 knots would otherwise be counted as position jumps. Only vessel
+  reports feed the vessel-only rates, transitions, gaps and jumps.
 * AIS gap. More than 15 minutes between two consecutive messages from the
   same MMSI (chosen as several times a typical Class A reporting interval,
   not a measured threshold). Every such interval counts, however long: a
@@ -92,6 +97,11 @@ EARTH_RADIUS_KM = 6371.0
 KM_PER_NM = 1.852
 
 VESSEL_TYPES = {"Class A", "Class B"}
+
+
+def is_sar_aircraft(mmsi: str) -> bool:
+    """True for an MMSI of the SAR aircraft form 111MIDxxx (ITU-R M.585)."""
+    return len(mmsi) == 9 and mmsi.startswith("111")
 
 #: Percentiles reported for every distribution.
 PERCENTILES = (50, 90, 99)
@@ -206,7 +216,7 @@ def measure(path: str) -> dict[str, object]:
             total += 1
             mmsi = row["MMSI"]
             mmsis.add(mmsi)
-            is_vessel = row["Type of mobile"] in VESSEL_TYPES
+            is_vessel = row["Type of mobile"] in VESSEL_TYPES and not is_sar_aircraft(mmsi)
 
             if row["Draught"] == "":
                 missing["draught"] += 1

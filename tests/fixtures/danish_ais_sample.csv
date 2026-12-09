@@ -12,3 +12,5 @@
 not-a-timestamp,Class A,211000002,55.140000,11.000000,Unknown value,,12.0,0.0,0,9000001,OXBB2,HULL B,Tanker,No additional information,30,180,GPS,,PORT,,AIS,,,,
 26/02/2025 08:02:00,Class A,211000002,,11.000000,Unknown value,,12.0,0.0,0,9000001,OXBB2,HULL B,Tanker,No additional information,30,180,GPS,,PORT,,AIS,,,,
 26/02/2025 07:59:00,Class A,211000002,55.140000,11.000000,Unknown value,,12.0,0.0,0,9000001,OXBB2,HULL B,Tanker,No additional information,30,180,GPS,,PORT,,AIS,,,,
+26/02/2025 09:00:00,Class A,111219510,56.000000,9.000000,Under way using engine,,120.0,270.0,,Unknown,Unknown,,Undefined,,,,Undefined,,Unknown,,AIS,,,,
+26/02/2025 09:01:00,Class A,111219510,56.000000,8.960000,Under way using engine,,120.0,270.0,,Unknown,Unknown,,Undefined,,,,Undefined,,Unknown,,AIS,,,,

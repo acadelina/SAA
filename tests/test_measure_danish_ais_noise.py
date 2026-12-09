@@ -1,6 +1,6 @@
 """Unit tests for scripts/analysis/measure_danish_ais_noise.py.
 
-The fixture, tests/fixtures/danish_ais_sample.csv, is a 13-row file in the
+The fixture, tests/fixtures/danish_ais_sample.csv, is a 15-row file in the
 Danish Maritime Authority format with known answers. It pins the
 definitions behind the numbers in docs/evidence_log.md:
 
@@ -10,8 +10,9 @@ definitions behind the numbers in docs/evidence_log.md:
 * Hull B (211000002): a one-minute step of 0.14 degrees of latitude
   (about 504 knots), a same-second duplicate, one row with an unparseable
   timestamp, one with a blank latitude and one older than the row before.
-* One base-station row, which counts for the all-records missing-field rate
-  but never for the vessel-only rates or for transitions.
+* One base-station row and two rows from a SAR aircraft (MMSI 111219510,
+  labelled Class A, flying at 80 knots), which count for the all-records
+  missing-field rate but never for the vessel-only rates or transitions.
 """
 
 from __future__ import annotations
@@ -42,14 +43,14 @@ def _hull_day(result: dict[str, Any], mmsi: str) -> dict[str, Any]:
 
 
 def test_row_counts(result: dict[str, Any]) -> None:
-    assert result["total_messages"] == 13
+    assert result["total_messages"] == 15
     assert result["vessel_rows"] == 12
-    assert result["distinct_mmsi"] == 3
+    assert result["distinct_mmsi"] == 4
 
 
 def test_missing_fields_use_both_bases(result: dict[str, Any]) -> None:
-    # Hull A's six rows and the base station have IMO "Unknown".
-    assert result["missing_rate_all"]["imo"] == pytest.approx(7 / 13)
+    # Hull A's six rows, the base station and the aircraft have IMO "Unknown".
+    assert result["missing_rate_all"]["imo"] == pytest.approx(9 / 15)
     assert result["missing_rate_vessel_only"]["imo"] == pytest.approx(6 / 12)
 
 
@@ -82,6 +83,14 @@ def test_no_fix_sentinel_is_excluded_without_a_bogus_jump(result: dict[str, Any]
 def test_504_knot_transition_is_a_jump(result: dict[str, Any]) -> None:
     hull_b = _hull_day(result, "211000002")
     assert hull_b["jumps"] == 1
+    assert result["position_jump_count"] == 1
+
+
+def test_sar_aircraft_labelled_class_a_is_not_a_vessel(result: dict[str, Any]) -> None:
+    assert noise.is_sar_aircraft("111219510")
+    assert not noise.is_sar_aircraft("211000001")
+    assert [d for d in result["hull_days"] if d["mmsi"] == "111219510"] == []
+    # Its 80-knot step would otherwise be a second jump.
     assert result["position_jump_count"] == 1
 
 
