@@ -285,3 +285,20 @@ def test_main_rejects_a_bad_budget(
     monkeypatch.setenv("VLLM_CHECK_MAX_TOKENS", "lots")
     assert ttc.main() == 2
     assert "VLLM_CHECK_MAX_TOKENS" in capsys.readouterr().err
+
+
+# --- served model ------------------------------------------------------------
+
+
+def test_the_requested_model_passes_the_model_check() -> None:
+    ttc.check_served_model(_reply(model="qwen/qwen3-8b"), "qwen/qwen3-8b", 1)
+
+
+def test_a_reply_from_another_model_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    # LM Studio answers an unknown model name with whatever model is loaded.
+    other = _reply(_call("get_shortlist", {"m": 5}), model="qwen/qwen3-8b")
+    client, completions = _client([other, GOOD_STEP_2])
+    assert ttc.run(client, "stub", {}) is False
+    out = capsys.readouterr().out
+    assert "'stub'" in out and "'qwen/qwen3-8b'" in out
+    assert len(completions.requests) == 1

@@ -26,6 +26,9 @@ SDK's default of ten minutes. Each reply is also capped at
 VLLM_CHECK_MAX_TOKENS tokens (default 1024, shared with check_vllm.py: enough
 for a thinking model to reason first), and a reply cut off by that cap
 (``finish_reason == "length"``) or with neither text nor a tool call fails.
+As in check_vllm.py, the check fails if the server says the reply came from a
+model other than VLLM_MODEL: LM Studio answers any model name with whichever
+model is loaded, so a typo would otherwise test the wrong model.
 """
 
 from __future__ import annotations
@@ -116,10 +119,23 @@ def parse_timeout(raw: str | None) -> float:
     return value
 
 
+def check_served_model(response: Any, requested: str, step: int) -> None:
+    """Raise StepFailed if the server reports a different model than the one asked for."""
+    if response.model != requested:
+        raise StepFailed(
+            f"step {step}: asked for model {requested!r} but the server answered with "
+            f"{response.model!r}; set VLLM_MODEL to the model the server serves"
+        )
+
+
 def ask(client: Any, step: int, **request: Any) -> Any:
-    """Send one chat request; turn a timeout or API error into StepFailed naming the step."""
+    """Send one chat request and check who answered.
+
+    A timeout, an API error or a reply from another model raises StepFailed
+    naming the step.
+    """
     try:
-        return client.chat.completions.create(**request)
+        response = client.chat.completions.create(**request)
     except APITimeoutError:
         raise StepFailed(
             f"step {step}: the server did not answer before the client timeout "
@@ -130,6 +146,8 @@ def ask(client: Any, step: int, **request: Any) -> Any:
         raise StepFailed(f"step {step}: could not reach the server: {exc}") from None
     except APIStatusError as exc:
         raise StepFailed(f"step {step}: the server returned an error: {exc}") from None
+    check_served_model(response, request["model"], step)
+    return response
 
 
 def first_tool_call(response: Any) -> Any | None:
