@@ -213,7 +213,7 @@ def check_shortlist_call(response: Any) -> tuple[Any, int]:
 def check_plan_call(
     response: Any, shortlist: list[dict[str, Any]], budget: int
 ) -> list[dict[str, Any]]:
-    """Step 2: the reply must submit exactly ``budget`` reasoned hulls from ``shortlist``.
+    """Step 2: the reply must submit exactly ``budget`` distinct, reasoned hulls from ``shortlist``.
 
     Returns the submitted hulls, or raises StepFailed saying what was wrong.
     """
@@ -234,6 +234,8 @@ def check_plan_call(
         raise StepFailed(f"asked for {budget} hulls, got {count}")
     if not all(isinstance(h, dict) and h.get("imo") in known_imos for h in hulls):
         raise StepFailed(f"plan references hulls outside the shortlist: {hulls}")
+    if len({h["imo"] for h in hulls}) != budget:
+        raise StepFailed(f"plan repeats a hull; asked for {budget} distinct hulls: {hulls}")
     if not all(h.get("reason") for h in hulls):
         raise StepFailed(f"at least one hull has no reason: {hulls}")
     return hulls

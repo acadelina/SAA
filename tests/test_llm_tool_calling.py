@@ -130,6 +130,14 @@ def test_the_wrong_number_of_hulls_fails_step_2() -> None:
         ttc.check_plan_call(reply, SHORTLIST, 3)
 
 
+@pytest.mark.parametrize(
+    "imos", [["9300001", "9300001", "9300001"], ["9300001", "9300002", "9300001"]]
+)
+def test_a_repeated_hull_fails_step_2(imos: list[str]) -> None:
+    with pytest.raises(ttc.StepFailed, match="repeats a hull"):
+        ttc.check_plan_call(_reply(_plan(imos)), SHORTLIST, 3)
+
+
 def test_a_hull_without_a_reason_fails_step_2() -> None:
     hulls = [{"imo": "9300001", "reason": "x"}, {"imo": "9300002", "reason": "y"}]
     hulls.append({"imo": "9300003", "reason": ""})
