@@ -114,7 +114,7 @@ VLLM_BASE_URL=http://127.0.0.1:1235/v1 VLLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
     .venv/bin/python -I scripts/llm/check_vllm.py
 ```
 
-**Tool-calling check** (plan Section 3.2's agent tools - Week 2's "test candidate LLMs on sample tool calls"). Exercises `get_shortlist` then `submit_inspection_plan` end to end and checks the model called the right tool with well-formed, budget-respecting arguments: `m` must be a positive integer, the plan must hold exactly K=3 hulls, every IMO must come from the shortlist and every hull needs a reason. It also fails if the server answers with a different model than `VLLM_MODEL`, if a reply is empty or cut off by the token budget (`VLLM_CHECK_MAX_TOKENS`, default 1024, shared with `check_vllm.py`), or if a request takes longer than `VLLM_CHECK_TIMEOUT` seconds (default 60, no retry).
+**Tool-calling check** (plan Section 3.2's agent tools - Week 2's "test candidate LLMs on sample tool calls"). Exercises `get_shortlist` then `submit_inspection_plan` end to end and checks the model called the right tool with well-formed, budget-respecting arguments: `m` must be a positive integer no smaller than K=3 (a shorter shortlist leaves no valid plan), the plan must hold exactly K=3 distinct hulls, every IMO must come from the shortlist and every hull needs a reason. It also fails if the server answers with a different model than `VLLM_MODEL`, if a reply is empty or cut off by the token budget (`VLLM_CHECK_MAX_TOKENS`, default 1024, shared with `check_vllm.py`), or if a request takes longer than `VLLM_CHECK_TIMEOUT` seconds (default 60, no retry).
 ```sh
 VLLM_BASE_URL=http://127.0.0.1:1234/v1 VLLM_MODEL=qwen/qwen3-8b \
     .venv/bin/python -I scripts/llm/test_tool_calling.py --mode both
