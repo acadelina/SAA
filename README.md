@@ -114,9 +114,11 @@ VLLM_BASE_URL=http://127.0.0.1:1235/v1 VLLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
     .venv/bin/python -I scripts/llm/check_vllm.py
 ```
 
-**Tool-calling check** (plan Section 3.2's agent tools - Week 2's "test candidate LLMs on sample tool calls"). Exercises `get_shortlist` then `submit_inspection_plan` end to end and checks the model called the right tool with well-formed, budget-respecting arguments:
+**Tool-calling check** (plan Section 3.2's agent tools - Week 2's "test candidate LLMs on sample tool calls"). Exercises `get_shortlist` then `submit_inspection_plan` end to end and checks the model called the right tool with well-formed, budget-respecting arguments: `m` must be a positive integer, the plan must hold exactly K=3 hulls, every IMO must come from the shortlist and every hull needs a reason. It also fails if the server answers with a different model than `VLLM_MODEL`, if a reply is empty or cut off by the token budget (`VLLM_CHECK_MAX_TOKENS`, default 1024, shared with `check_vllm.py`), or if a request takes longer than `VLLM_CHECK_TIMEOUT` seconds (default 60, no retry).
 ```sh
-VLLM_BASE_URL=http://127.0.0.1:1235/v1 VLLM_MODEL=qwen2.5-3b-instruct \
-    .venv/bin/python -I scripts/llm/test_tool_calling.py
+VLLM_BASE_URL=http://127.0.0.1:1234/v1 VLLM_MODEL=qwen/qwen3-8b \
+    .venv/bin/python -I scripts/llm/test_tool_calling.py --mode both
 ```
-This passes on both free stand-ins currently available, which only shows the harness works and tool-calling is possible at 3-4B - not that either is good enough as the real agent's model. Rerun it unchanged once a real candidate (Qwen3-14B / Ministral 3 14B) is reachable; see `docs/status.md` for where that choice currently stands.
+`--mode named` (the default) names the tool in each user turn, so it tests tool *calling*. `--mode unnamed` only asks "How many hulls are worth inspecting today?" and then lets the model carry on after the shortlist without another user turn, so the model must choose both tools itself: that tests tool *choice*, is closer to the real agent, and is harder. `--mode both` runs the two in turn and fails if either fails.
+
+The named mode was first reported passing on both CPU stand-ins (Qwen2.5-3B, Qwen3.5-4B), which only shows the harness works and tool-calling is possible at 3-4B. On laptop B (RTX 5070 Ti, 12 GB), `qwen/qwen3-8b` in LM Studio passes both modes in 5 of 5 runs with reasoning on (about 20 s for both); with `VLLM_REASONING_EFFORT=none` it still passes the named mode but fails the unnamed one in 3 of 3 runs, stopping after the shortlist without submitting a plan (see [docs/evidence_log.md](docs/evidence_log.md)). Neither result says the model is good enough as the real agent's model. Rerun it unchanged once a real candidate (Qwen3-14B / Ministral 3 14B) is reachable; see `docs/status.md` for where that choice currently stands.
