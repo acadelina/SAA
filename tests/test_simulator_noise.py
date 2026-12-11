@@ -1,12 +1,24 @@
-"""Unit tests for shifting_hulls.simulator_noise: the AIS gap and jump processes."""
+"""Tests for the AIS gap and jump model: shifting_hulls.simulator_noise on its own,
+then inside the AIS stream that ``simulator_ais`` generates.
+
+The acceptance check of issue #14 is
+``test_simulated_gap_lengths_match_the_measured_percentiles``: gaps drawn with
+the default config, for 20,000 hull-days at a fixed seed, against the
+measured 50th, 90th and 99th percentiles, within the tolerances stated next
+to them.
+"""
 
 from __future__ import annotations
 
 import math
 import random
+from datetime import datetime
 
 import pytest
 
+from shifting_hulls.simulator_ais import EPOCH, draw_hull_day_gaps, generate_day
+from shifting_hulls.simulator_config import SimulatorConfig
+from shifting_hulls.simulator_fleet import generate_fleet
 from shifting_hulls.simulator_noise import (
     SECONDS_PER_DAY,
     check_quantile_knots,
@@ -150,3 +162,107 @@ def test_displace_due_north_keeps_longitude() -> None:
 def test_displace_wraps_longitude() -> None:
     _, lon = displace(0.0, 179.9, 50.0, 90.0)
     assert -180.0 <= lon < -179.0
+
+
+# --- The model inside the AIS stream (simulator_ais) -----------------------
+
+def _no_noise(**overrides: object) -> SimulatorConfig:
+    settings: dict[str, object] = {
+        "n_hulls": 30,
+        "messages_per_hull_per_day": 200,
+        "ais_off_prob": 0.0,
+        "ais_gap_mean_per_hull_day": 0.0,
+        "position_jump_prob": 0.0,
+    }
+    settings.update(overrides)
+    return SimulatorConfig(**settings)  # type: ignore[arg-type]
+
+
+def _seconds_into_day(message: dict[str, object], day: int) -> float:
+    ts = datetime.fromisoformat(str(message["ts"]))
+    return (ts - EPOCH).total_seconds() - day * SECONDS_PER_DAY
+
+
+def test_no_message_is_sent_inside_a_gap() -> None:
+    # Every message carries its IMO, so each one can be traced to its hull.
+    config = _no_noise(ais_gap_mean_per_hull_day=3.0, imo_missing_rate=0.0)
+    fleet = generate_fleet(2001, config)
+    gaps = {hull.imo: draw_hull_day_gaps(fleet.seed, 0, hull, config) for hull in fleet.hulls}
+    messages = generate_day(fleet, 0, config)
+
+    assert any(gaps.values())
+    for message in messages:
+        assert not in_gap(_seconds_into_day(message, 0), gaps[str(message["imo"])])
+    # Without gaps every scheduled message is sent; with them, fewer are.
+    assert len(messages) < 30 * 200
+
+
+def test_a_hull_day_without_a_gap_sends_every_scheduled_message() -> None:
+    config = _no_noise(ais_gap_mean_per_hull_day=3.0, imo_missing_rate=0.0)
+    fleet = generate_fleet(2001, config)
+    gaps = {hull.imo: draw_hull_day_gaps(fleet.seed, 0, hull, config) for hull in fleet.hulls}
+    messages = generate_day(fleet, 0, config)
+    sent: dict[str, int] = {}
+    for message in messages:
+        sent[str(message["imo"])] = sent.get(str(message["imo"]), 0) + 1
+    for imo, windows in gaps.items():
+        if not windows:
+            assert sent.get(imo, 0) == 200
+
+
+def test_the_hull_keeps_moving_through_a_gap() -> None:
+    # A gap over the whole day: no message, but the hull has still moved.
+    whole_day = ((0.0, 1440.0), (1.0, 1440.0))
+    config = _no_noise(
+        n_hulls=5,
+        messages_per_hull_per_day=10,
+        ais_gap_mean_per_hull_day=50.0,
+        ais_gap_count_dispersion=1000.0,
+        ais_gap_length_quantiles_minutes=whole_day,
+    )
+    fleet = generate_fleet(2001, config)
+    before = [(hull.lat, hull.lon) for hull in fleet.hulls]
+    assert generate_day(fleet, 0, config) == []
+    assert [(hull.lat, hull.lon) for hull in fleet.hulls] != before
+
+
+def test_a_jump_displaces_the_reported_position_by_the_drawn_distance() -> None:
+    five_km = ((0.0, 5.0), (1.0, 5.0))
+    clean = _no_noise(n_hulls=10, messages_per_hull_per_day=1)
+    jumpy = _no_noise(
+        n_hulls=10,
+        messages_per_hull_per_day=1,
+        position_jump_prob=1.0,
+        position_jump_distance_quantiles_km=five_km,
+    )
+    true_positions = generate_day(generate_fleet(2001, clean), 0, clean)
+    reported = generate_day(generate_fleet(2001, jumpy), 0, jumpy)
+
+    assert len(true_positions) == len(reported) == 10
+    for truth, message in zip(true_positions, reported, strict=True):
+        assert truth["ts"] == message["ts"]
+        distance = _haversine_km(
+            float(str(truth["lat"])),
+            float(str(truth["lon"])),
+            float(str(message["lat"])),
+            float(str(message["lon"])),
+        )
+        assert distance == pytest.approx(5.0, rel=1e-6)
+
+
+def test_malformed_noise_config_is_rejected() -> None:
+    fleet = generate_fleet(2001, _no_noise())
+    bad = _no_noise(ais_gap_length_quantiles_minutes=((0.0, 30.0), (0.5, 20.0), (1.0, 40.0)))
+    with pytest.raises(ValueError, match="ais_gap_length_quantiles_minutes"):
+        generate_day(fleet, 0, bad)
+    with pytest.raises(ValueError, match="dispersion"):
+        generate_day(fleet, 0, _no_noise(ais_gap_count_dispersion=0.0))
+
+
+def test_default_noise_config_is_deterministic_per_seed() -> None:
+    config = SimulatorConfig(n_hulls=50)
+    first = generate_day(generate_fleet(2001, config), 0, config)
+    second = generate_day(generate_fleet(2001, config), 0, config)
+    assert first == second
+    other = generate_day(generate_fleet(2002, config), 0, config)
+    assert first != other

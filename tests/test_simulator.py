@@ -123,7 +123,9 @@ def test_generate_day_moves_positions_between_days() -> None:
 
 def test_ais_off_prob_controls_message_count() -> None:
     config_always_off = SimulatorConfig(n_hulls=10, messages_per_hull_per_day=5, ais_off_prob=1.0)
-    config_never_off = SimulatorConfig(n_hulls=10, messages_per_hull_per_day=5, ais_off_prob=0.0)
+    config_never_off = SimulatorConfig(
+        n_hulls=10, messages_per_hull_per_day=5, ais_off_prob=0.0, ais_gap_mean_per_hull_day=0.0
+    )
 
     assert generate_day(generate_fleet(2001, config_always_off), 0, config_always_off) == []
     always_on = generate_day(generate_fleet(2001, config_never_off), 0, config_never_off)
