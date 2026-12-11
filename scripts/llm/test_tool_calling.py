@@ -210,6 +210,19 @@ def check_shortlist_call(response: Any) -> tuple[Any, int]:
     return call, m
 
 
+def check_shortlist_covers_budget(shortlist: list[dict[str, Any]], budget: int) -> None:
+    """Step 1: the shortlist the model asked for must hold at least ``budget`` hulls.
+
+    A smaller one leaves no valid plan (the plan needs ``budget`` distinct hulls
+    from it), so fail here rather than push the model into repeating a hull.
+    """
+    if len(shortlist) < budget:
+        raise StepFailed(
+            f"step 1 asked for a shortlist of {len(shortlist)} hulls, fewer than the "
+            f"budget of {budget}, so no plan of {budget} distinct hulls is possible"
+        )
+
+
 def check_plan_call(
     response: Any, shortlist: list[dict[str, Any]], budget: int
 ) -> list[dict[str, Any]]:
@@ -310,6 +323,7 @@ def run(
         # The fake tool honours m, as the real one will: the plan must come from
         # the hulls actually returned.
         shortlist = FAKE_SHORTLIST[:m]
+        check_shortlist_covers_budget(shortlist, BUDGET)
         print(f"  step 1 OK: called get_shortlist with {call.function.arguments}")
 
         # "" rather than None: valid either way per the OpenAI schema, but some

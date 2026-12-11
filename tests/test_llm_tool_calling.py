@@ -244,6 +244,16 @@ def test_the_tool_returns_only_the_top_m_hulls() -> None:
     assert json.loads(tool_reply["content"]) == SHORTLIST[:3]
 
 
+@pytest.mark.parametrize("mode", ["named", "unnamed"])
+def test_a_shortlist_smaller_than_the_budget_fails_before_step_2(
+    mode: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client, completions = _client([_reply(_call("get_shortlist", {"m": 2})), GOOD_STEP_2])
+    assert ttc.run(client, "stub", {}, mode=mode) is False
+    assert "fewer than the budget of 3" in capsys.readouterr().out
+    assert len(completions.requests) == 1
+
+
 # --- token budget ------------------------------------------------------------
 
 
