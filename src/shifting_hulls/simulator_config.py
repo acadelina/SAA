@@ -18,8 +18,8 @@ noise rates below were recalibrated against a real Danish AIS day file
 ``docs/evidence_log.md``), replacing the plan's original unverified
 placeholder figures. One gap in that calibration is recorded here rather
 than hidden: real Class A vessels report roughly every few seconds to a
-couple of minutes (about 4,800 messages per vessel over a day in the
-measured file), far more than this simulator's
+couple of minutes (about 5,300 messages per vessel over a day in the
+measured file on average, median about 1,300), far more than this simulator's
 ``messages_per_hull_per_day`` default of 20. Matching that rate for 1,000
 hulls over a 30-day run would mean tens of millions of messages per run,
 which is not practical on this project's hardware or timeline. 20 per hull
