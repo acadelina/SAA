@@ -25,7 +25,10 @@ hulls over a 30-day run would mean tens of millions of messages per run,
 which is not practical on this project's hardware or timeline. 20 per hull
 per day is kept as a deliberate, documented compromise: a coarse "how many
 usable fixes did we get today" count, not a literal transponder reporting
-rate.
+rate. The AIS gap and position-jump model (``simulator_noise``, fitted by
+``scripts/analysis/fit_ais_noise_model.py``) is defined in continuous time
+for exactly that reason: it reproduces the measured gaps whatever the
+cadence, and the cadence only decides how many of them a reader can see.
 """
 
 from __future__ import annotations
@@ -63,28 +66,71 @@ class SimulatorConfig:
     shadow_tanker_rate: float = 0.97
     clean_tanker_rate: float = 0.15
 
-    # AIS stream timing and noise (plan Section 2.2).
+    # AIS stream timing (plan Section 2.2). An assumption, not a
+    # measurement: a coarse count of usable fixes per day, far below the real
+    # reporting rate (decision D6 and the module docstring).
     messages_per_hull_per_day: int = 20
-    # Matches the no-position-fix rate measured on real Danish AIS
-    # (docs/evidence_log.md), not the "AIS gap" rate also measured there.
-    # The two are not interchangeable: "no fix" is a per-message rate (an
-    # attempted reading comes back empty), the same thing ais_off_prob
-    # models (a scheduled slot produces nothing), while the measured "AIS
-    # gap" is defined as more than 15 minutes between *real* vessels'
-    # consecutive reports - a threshold that assumes reporting every few
-    # seconds, far more often than this simulator's messages_per_hull_per_day
-    # models, so it does not map onto a single per-slot probability here.
-    # One difference is accepted at this granularity: a real no-fix report
-    # still carries MMSI, IMO and name (only the position is a sentinel),
-    # while ais_off_prob drops the whole message, identity evidence included.
+
+    # AIS noise, measured. Every value in this block is fitted to one day of
+    # real Danish AIS (26 Feb 2025, Class A/B vessel reports) by
+    # scripts/analysis/fit_ais_noise_model.py from the JSON that
+    # measure_danish_ais_noise.py writes, and is logged in
+    # docs/evidence_log.md. The processes that use them, and the structural
+    # assumptions around them (hull-days independent, gaps inside one day),
+    # are described in simulator_noise. Shadow and clean hulls share these
+    # values: the spec gives no group a different gap rate except adapted
+    # shadow hulls (simulation_rules.md 3.1), which are not modelled yet.
+    #
+    # Gaps, meaning silences of more than 15 minutes between two reports.
+    # Number per hull-day: negative binomial with this mean and dispersion
+    # (60% of measured hull-days have none). Length: quantile knots,
+    # (probability, minutes), interpolated linearly.
+    ais_gap_mean_per_hull_day: float = 2.144
+    ais_gap_count_dispersion: float = 0.218
+    ais_gap_length_quantiles_minutes: tuple[tuple[float, float], ...] = (
+        (0.0, 15.02),
+        (0.1, 16.98),
+        (0.2, 18.08),
+        (0.3, 21.02),
+        (0.4, 24.02),
+        (0.5, 29.68),
+        (0.6, 36.1),
+        (0.7, 48.35),
+        (0.8, 71.98),
+        (0.9, 135.6),
+        (0.95, 241.9),
+        (0.99, 550.3),
+        (0.999, 1016.0),
+        (1.0, 1207.0),
+    )
+    # Residual per-message loss, not the gap model: the no-position-fix rate
+    # (0.63% of vessel reports). A real no-fix report still carries MMSI,
+    # IMO and name with a sentinel position; here the whole message is
+    # dropped, identity evidence included, which is accepted at this
+    # granularity.
     ais_off_prob: float = 0.0063
-    # Matches the position-jump rate measured on real Danish AIS per
-    # examined consecutive-message transition, the same unit as this
-    # per-message probability. Caveat: most of the measured jumps are under
-    # 100 m over one to five seconds (GPS scatter at one-second timestamp
-    # resolution), while a jump here is a random position anywhere on the
-    # globe; issue #14 is to refit this.
-    position_jump_prob: float = 0.00123
+    # Displaced positions: the chance that one report's position is
+    # displaced from the true track, fitted to jumps over 1 km per examined
+    # transition (one bad report counted once, not for its out and return
+    # jumps), and the displacement distance as quantile knots,
+    # (probability, km). GPS scatter under 1 km is not modelled.
+    position_jump_prob: float = 2.82e-05
+    position_jump_distance_quantiles_km: tuple[tuple[float, float], ...] = (
+        (0.0, 1.001),
+        (0.1, 1.639),
+        (0.2, 2.776),
+        (0.3, 6.729),
+        (0.4, 12.52),
+        (0.5, 26.9),
+        (0.6, 63.42),
+        (0.7, 194.6),
+        (0.8, 583.0),
+        (0.9, 1045.0),
+        (0.95, 2753.0),
+        (0.99, 6607.0),
+        (0.999, 13120.0),
+        (1.0, 13600.0),
+    )
 
     # Measured marginals (plan Section 2.1 and 2.3; simulation_rules.md
     # Section 5). MMSI churn is per vessel-year; the generator converts it to
@@ -135,4 +181,11 @@ def load_config(path: str | Path | None) -> SimulatorConfig:
         return SimulatorConfig()
     raw: Any = yaml.safe_load(Path(path).read_text())
     data: dict[str, Any] = raw or {}
-    return SimulatorConfig(**data)
+    return SimulatorConfig(**{key: _as_tuples(value) for key, value in data.items()})
+
+
+def _as_tuples(value: Any) -> Any:
+    """YAML lists as tuples, so list-valued settings (quantile knots) stay hashable."""
+    if isinstance(value, list):
+        return tuple(_as_tuples(item) for item in value)
+    return value
