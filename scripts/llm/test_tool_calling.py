@@ -19,6 +19,10 @@ Usage:
     VLLM_MODEL=qwen2.5-3b-instruct python -I scripts/llm/test_tool_calling.py
     VLLM_MODEL=qwen_qwen3.5-4b VLLM_REASONING_EFFORT=none \
         python -I scripts/llm/test_tool_calling.py
+
+Each request gives up after VLLM_CHECK_TIMEOUT seconds (default 60) with no
+retry, so a stalled server fails the check quickly instead of hanging for the
+SDK's default of ten minutes.
 """
 
 from __future__ import annotations
@@ -28,9 +32,11 @@ import os
 import sys
 from typing import Any
 
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 BUDGET = 3
+# Seconds the client waits for each request before giving up.
+DEFAULT_TIMEOUT_SECONDS = 60.0
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -86,6 +92,35 @@ FAKE_SHORTLIST = [
 
 class StepFailed(Exception):
     """A step of the exchange did not produce what the check needs."""
+
+
+def parse_timeout(raw: str | None) -> float:
+    """The per-request timeout from VLLM_CHECK_TIMEOUT; ValueError unless it is positive."""
+    if raw is None or not raw.strip():
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"VLLM_CHECK_TIMEOUT must be a number of seconds, got {raw!r}") from None
+    if not value > 0:
+        raise ValueError(f"VLLM_CHECK_TIMEOUT must be more than 0 seconds, got {raw!r}")
+    return value
+
+
+def ask(client: Any, step: int, **request: Any) -> Any:
+    """Send one chat request; turn a timeout or API error into StepFailed naming the step."""
+    try:
+        return client.chat.completions.create(**request)
+    except APITimeoutError:
+        raise StepFailed(
+            f"step {step}: the server did not answer before the client timeout "
+            "(VLLM_CHECK_TIMEOUT); the server side is slow or stalled - the model may "
+            "still be loading or generating - not this script"
+        ) from None
+    except APIConnectionError as exc:
+        raise StepFailed(f"step {step}: could not reach the server: {exc}") from None
+    except APIStatusError as exc:
+        raise StepFailed(f"step {step}: the server returned an error: {exc}") from None
 
 
 def first_tool_call(response: Any) -> Any | None:
@@ -146,8 +181,14 @@ def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
         },
     ]
     try:
-        response = client.chat.completions.create(
-            model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
+        response = ask(
+            client,
+            1,
+            model=model,
+            messages=messages,
+            tools=TOOLS,
+            temperature=0,
+            extra_body=extra_body,
         )
         call = check_shortlist_call(response)
         print(f"  step 1 OK: called get_shortlist with {call.function.arguments}")
@@ -169,8 +210,14 @@ def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
                 ),
             }
         )
-        response = client.chat.completions.create(
-            model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
+        response = ask(
+            client,
+            2,
+            model=model,
+            messages=messages,
+            tools=TOOLS,
+            temperature=0,
+            extra_body=extra_body,
         )
         hulls = check_plan_call(response, FAKE_SHORTLIST, BUDGET)
     except StepFailed as exc:
@@ -187,6 +234,11 @@ def main() -> int:
     model = os.environ.get("VLLM_MODEL")
     api_key = os.environ.get("VLLM_API_KEY", "not-needed-unless-the-server-requires-one")
     reasoning_effort = os.environ.get("VLLM_REASONING_EFFORT")
+    try:
+        timeout = parse_timeout(os.environ.get("VLLM_CHECK_TIMEOUT"))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     if not base_url or not model:
         print("VLLM_BASE_URL and VLLM_MODEL must both be set", file=sys.stderr)
         return 2
@@ -195,7 +247,8 @@ def main() -> int:
     if reasoning_effort:
         extra_body["reasoning_effort"] = reasoning_effort
 
-    client = OpenAI(base_url=base_url, api_key=api_key)
+    # No retries: a retried timeout would triple the wait before the check fails.
+    client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0)
     return 0 if run(client, model, extra_body) else 1
 
 

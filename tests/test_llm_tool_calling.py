@@ -13,7 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from openai import APITimeoutError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "llm"))
 
@@ -142,3 +144,53 @@ def test_an_invented_imo_fails_the_exchange(capsys: pytest.CaptureFixture[str]) 
     client, _ = _client([GOOD_STEP_1, bad_plan])
     assert ttc.run(client, "stub", {}) is False
     assert "outside the shortlist" in capsys.readouterr().out
+
+
+# --- client timeout ----------------------------------------------------------
+
+
+def _timeout_error() -> Exception:
+    return APITimeoutError(request=httpx.Request("POST", "http://127.0.0.1:9/v1"))
+
+
+def test_a_timeout_fails_with_a_message_naming_the_slow_side(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client, _ = _client([GOOD_STEP_1, _timeout_error()])
+    assert ttc.run(client, "stub", {}) is False
+    out = capsys.readouterr().out
+    assert "step 2" in out and "server side is slow" in out
+
+
+@pytest.mark.parametrize("raw", [None, "", "  "])
+def test_an_unset_timeout_uses_the_default(raw: str | None) -> None:
+    assert ttc.parse_timeout(raw) == ttc.DEFAULT_TIMEOUT_SECONDS
+
+
+def test_a_timeout_can_be_configured() -> None:
+    assert ttc.parse_timeout("7.5") == 7.5
+
+
+@pytest.mark.parametrize("raw", ["soon", "0", "-1", "nan"])
+def test_a_timeout_that_is_not_positive_is_rejected(raw: str) -> None:
+    with pytest.raises(ValueError, match="VLLM_CHECK_TIMEOUT"):
+        ttc.parse_timeout(raw)
+
+
+def test_main_builds_the_client_with_the_timeout_and_no_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = _client([GOOD_STEP_1, GOOD_STEP_2])
+    seen: dict[str, Any] = {}
+
+    def fake_openai(**kwargs: Any) -> SimpleNamespace:
+        seen.update(kwargs)
+        return client
+
+    monkeypatch.setattr(ttc, "OpenAI", fake_openai)
+    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("VLLM_MODEL", "stub")
+    monkeypatch.setenv("VLLM_CHECK_TIMEOUT", "12")
+    monkeypatch.delenv("VLLM_REASONING_EFFORT", raising=False)
+    assert ttc.main() == 0
+    assert seen["timeout"] == 12.0 and seen["max_retries"] == 0
