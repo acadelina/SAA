@@ -77,8 +77,30 @@ def _client(replies: list[Any]) -> tuple[SimpleNamespace, _FakeCompletions]:
 
 
 def test_a_shortlist_call_passes_step_1() -> None:
-    call = ttc.check_shortlist_call(GOOD_STEP_1)
+    call, m = ttc.check_shortlist_call(GOOD_STEP_1)
     assert call.function.name == "get_shortlist"
+    assert m == 5
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"m": "five"},
+        {"m": "5"},
+        {"m": -3},
+        {"m": 0},
+        {"m": 2.5},
+        {"m": True},
+        {"m": None},
+        {},
+        [5],
+        "{not json",
+    ],
+)
+def test_a_bad_m_fails_step_1(arguments: Any) -> None:
+    reply = _reply(_call("get_shortlist", arguments))
+    with pytest.raises(ttc.StepFailed, match="step 1"):
+        ttc.check_shortlist_call(reply)
 
 
 def test_prose_instead_of_a_tool_call_fails_step_1() -> None:
@@ -194,3 +216,19 @@ def test_main_builds_the_client_with_the_timeout_and_no_retries(
     monkeypatch.delenv("VLLM_REASONING_EFFORT", raising=False)
     assert ttc.main() == 0
     assert seen["timeout"] == 12.0 and seen["max_retries"] == 0
+
+
+def test_a_bad_m_fails_the_exchange_before_step_2(capsys: pytest.CaptureFixture[str]) -> None:
+    client, completions = _client([_reply(_call("get_shortlist", {"m": -3})), GOOD_STEP_2])
+    assert ttc.run(client, "stub", {}) is False
+    assert "m=-3" in capsys.readouterr().out
+    assert len(completions.requests) == 1
+
+
+def test_the_tool_returns_only_the_top_m_hulls() -> None:
+    plan = _reply(_plan(["9300001", "9300002", "9300004"]))
+    client, completions = _client([_reply(_call("get_shortlist", {"m": 3})), plan])
+    # 9300004 is fourth-best overall but was not in the top 3 the tool returned.
+    assert ttc.run(client, "stub", {}) is False
+    tool_reply = completions.requests[1]["messages"][3]
+    assert json.loads(tool_reply["content"]) == SHORTLIST[:3]

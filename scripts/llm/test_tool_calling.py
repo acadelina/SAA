@@ -130,12 +130,26 @@ def first_tool_call(response: Any) -> Any | None:
     return calls[0] if calls else None
 
 
-def check_shortlist_call(response: Any) -> Any:
-    """Step 1: the reply must call get_shortlist. Returns the call, or raises StepFailed."""
+def check_shortlist_call(response: Any) -> tuple[Any, int]:
+    """Step 1: the reply must call get_shortlist with a whole number m > 0.
+
+    Returns the call and m, or raises StepFailed saying what was wrong.
+    """
     call = first_tool_call(response)
     if call is None or call.function.name != "get_shortlist":
         raise StepFailed(f"step 1 did not call get_shortlist (got {call})")
-    return call
+    try:
+        args = json.loads(call.function.arguments)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise StepFailed(f"step 1 arguments were not valid JSON: {exc}") from None
+    m = args.get("m") if isinstance(args, dict) else None
+    # bool is a subclass of int in Python, but {"m": true} is not a count.
+    if not isinstance(m, int) or isinstance(m, bool) or m < 1:
+        raise StepFailed(
+            f"step 1 called get_shortlist with m={m!r}; m must be a whole number above 0 "
+            f"(arguments: {call.function.arguments})"
+        )
+    return call, m
 
 
 def check_plan_call(
@@ -190,7 +204,10 @@ def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
             temperature=0,
             extra_body=extra_body,
         )
-        call = check_shortlist_call(response)
+        call, m = check_shortlist_call(response)
+        # The fake tool honours m, as the real one will: the plan must come from
+        # the hulls actually returned.
+        shortlist = FAKE_SHORTLIST[:m]
         print(f"  step 1 OK: called get_shortlist with {call.function.arguments}")
 
         messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump()]})
@@ -198,7 +215,7 @@ def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
             {
                 "role": "tool",
                 "tool_call_id": call.id,
-                "content": json.dumps(FAKE_SHORTLIST),
+                "content": json.dumps(shortlist),
             }
         )
         messages.append(
@@ -219,7 +236,7 @@ def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
             temperature=0,
             extra_body=extra_body,
         )
-        hulls = check_plan_call(response, FAKE_SHORTLIST, BUDGET)
+        hulls = check_plan_call(response, shortlist, BUDGET)
     except StepFailed as exc:
         print(f"FAIL [{model}]: {exc}")
         return False
