@@ -22,7 +22,10 @@ Usage:
 
 Each request gives up after VLLM_CHECK_TIMEOUT seconds (default 60) with no
 retry, so a stalled server fails the check quickly instead of hanging for the
-SDK's default of ten minutes.
+SDK's default of ten minutes. Each reply is also capped at
+VLLM_CHECK_MAX_TOKENS tokens (default 1024, shared with check_vllm.py: enough
+for a thinking model to reason first), and a reply cut off by that cap
+(``finish_reason == "length"``) or with neither text nor a tool call fails.
 """
 
 from __future__ import annotations
@@ -30,9 +33,15 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
+
+# ``python -I`` leaves this script's own folder off sys.path; put it back so
+# the token budget is read the same way as in check_vllm.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_vllm import DEFAULT_MAX_TOKENS, parse_max_tokens  # noqa: E402
 
 BUDGET = 3
 # Seconds the client waits for each request before giving up.
@@ -130,11 +139,29 @@ def first_tool_call(response: Any) -> Any | None:
     return calls[0] if calls else None
 
 
+def check_finished(response: Any, step: int) -> None:
+    """Raise StepFailed if the reply was cut off by the token cap or is empty."""
+    choice = response.choices[0]
+    if choice.finish_reason == "length":
+        raise StepFailed(
+            f"step {step}: the reply was cut off by the token budget "
+            "(finish_reason='length'); raise VLLM_CHECK_MAX_TOKENS if the model "
+            "is a thinking model"
+        )
+    content = choice.message.content
+    if not choice.message.tool_calls and not (content and content.strip()):
+        raise StepFailed(
+            f"step {step}: the reply had neither text nor a tool call "
+            f"(finish_reason={choice.finish_reason!r})"
+        )
+
+
 def check_shortlist_call(response: Any) -> tuple[Any, int]:
     """Step 1: the reply must call get_shortlist with a whole number m > 0.
 
     Returns the call and m, or raises StepFailed saying what was wrong.
     """
+    check_finished(response, 1)
     call = first_tool_call(response)
     if call is None or call.function.name != "get_shortlist":
         raise StepFailed(f"step 1 did not call get_shortlist (got {call})")
@@ -159,6 +186,7 @@ def check_plan_call(
 
     Returns the submitted hulls, or raises StepFailed saying what was wrong.
     """
+    check_finished(response, 2)
     call = first_tool_call(response)
     if call is None or call.function.name != "submit_inspection_plan":
         raise StepFailed(f"step 2 did not call submit_inspection_plan (got {call})")
@@ -180,7 +208,9 @@ def check_plan_call(
     return hulls
 
 
-def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
+def run(
+    client: Any, model: str, extra_body: dict[str, Any], max_tokens: int = DEFAULT_MAX_TOKENS
+) -> bool:
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
@@ -202,6 +232,7 @@ def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
             messages=messages,
             tools=TOOLS,
             temperature=0,
+            max_tokens=max_tokens,
             extra_body=extra_body,
         )
         call, m = check_shortlist_call(response)
@@ -234,6 +265,7 @@ def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
             messages=messages,
             tools=TOOLS,
             temperature=0,
+            max_tokens=max_tokens,
             extra_body=extra_body,
         )
         hulls = check_plan_call(response, shortlist, BUDGET)
@@ -253,6 +285,7 @@ def main() -> int:
     reasoning_effort = os.environ.get("VLLM_REASONING_EFFORT")
     try:
         timeout = parse_timeout(os.environ.get("VLLM_CHECK_TIMEOUT"))
+        max_tokens = parse_max_tokens(os.environ.get("VLLM_CHECK_MAX_TOKENS"))
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -266,7 +299,7 @@ def main() -> int:
 
     # No retries: a retried timeout would triple the wait before the check fails.
     client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0)
-    return 0 if run(client, model, extra_body) else 1
+    return 0 if run(client, model, extra_body, max_tokens) else 1
 
 
 if __name__ == "__main__":

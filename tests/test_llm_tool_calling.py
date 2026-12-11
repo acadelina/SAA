@@ -232,3 +232,54 @@ def test_the_tool_returns_only_the_top_m_hulls() -> None:
     assert ttc.run(client, "stub", {}) is False
     tool_reply = completions.requests[1]["messages"][3]
     assert json.loads(tool_reply["content"]) == SHORTLIST[:3]
+
+
+# --- token budget ------------------------------------------------------------
+
+
+def test_a_reply_cut_off_by_the_token_budget_fails() -> None:
+    # A thinking model that spends the whole budget reasoning returns no call.
+    with pytest.raises(ttc.StepFailed, match="cut off by the token budget"):
+        ttc.check_shortlist_call(_reply(finish_reason="length"))
+
+
+def test_a_truncated_reply_fails_even_with_a_tool_call() -> None:
+    reply = _reply(_plan(["9300001", "9300002", "9300003"]), finish_reason="length")
+    with pytest.raises(ttc.StepFailed, match="step 2: the reply was cut off"):
+        ttc.check_plan_call(reply, SHORTLIST, 3)
+
+
+@pytest.mark.parametrize("content", [None, "", "  \n"])
+def test_an_empty_reply_fails(content: str | None) -> None:
+    with pytest.raises(ttc.StepFailed, match="neither text nor a tool call"):
+        ttc.check_shortlist_call(_reply(content=content, finish_reason="stop"))
+
+
+def test_main_sends_the_token_budget_on_both_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, completions = _client([GOOD_STEP_1, GOOD_STEP_2])
+    monkeypatch.setattr(ttc, "OpenAI", lambda **_: client)
+    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("VLLM_MODEL", "stub")
+    monkeypatch.setenv("VLLM_CHECK_MAX_TOKENS", "300")
+    assert ttc.main() == 0
+    assert [r["max_tokens"] for r in completions.requests] == [300, 300]
+
+
+def test_main_uses_the_shared_default_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, completions = _client([GOOD_STEP_1, GOOD_STEP_2])
+    monkeypatch.setattr(ttc, "OpenAI", lambda **_: client)
+    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("VLLM_MODEL", "stub")
+    monkeypatch.delenv("VLLM_CHECK_MAX_TOKENS", raising=False)
+    assert ttc.main() == 0
+    assert completions.requests[0]["max_tokens"] == 1024
+
+
+def test_main_rejects_a_bad_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("VLLM_MODEL", "stub")
+    monkeypatch.setenv("VLLM_CHECK_MAX_TOKENS", "lots")
+    assert ttc.main() == 2
+    assert "VLLM_CHECK_MAX_TOKENS" in capsys.readouterr().err
