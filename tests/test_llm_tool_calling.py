@@ -151,7 +151,7 @@ def test_malformed_plan_arguments_fail_step_2(arguments: str) -> None:
 def test_a_valid_exchange_passes(capsys: pytest.CaptureFixture[str]) -> None:
     client, completions = _client([GOOD_STEP_1, GOOD_STEP_2])
     assert ttc.run(client, "stub", {}) is True
-    assert "PASS [stub]" in capsys.readouterr().out
+    assert "PASS [stub, named]" in capsys.readouterr().out
     replayed = completions.requests[1]["messages"]
     assert replayed[2]["role"] == "assistant"
     assert replayed[2]["content"] == ""
@@ -216,7 +216,7 @@ def test_main_builds_the_client_with_the_timeout_and_no_retries(
     monkeypatch.setenv("VLLM_MODEL", "stub")
     monkeypatch.setenv("VLLM_CHECK_TIMEOUT", "12")
     monkeypatch.delenv("VLLM_REASONING_EFFORT", raising=False)
-    assert ttc.main() == 0
+    assert ttc.main([]) == 0
     assert seen["timeout"] == 12.0 and seen["max_retries"] == 0
 
 
@@ -263,7 +263,7 @@ def test_main_sends_the_token_budget_on_both_calls(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("VLLM_MODEL", "stub")
     monkeypatch.setenv("VLLM_CHECK_MAX_TOKENS", "300")
-    assert ttc.main() == 0
+    assert ttc.main([]) == 0
     assert [r["max_tokens"] for r in completions.requests] == [300, 300]
 
 
@@ -273,7 +273,7 @@ def test_main_uses_the_shared_default_budget(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("VLLM_MODEL", "stub")
     monkeypatch.delenv("VLLM_CHECK_MAX_TOKENS", raising=False)
-    assert ttc.main() == 0
+    assert ttc.main([]) == 0
     assert completions.requests[0]["max_tokens"] == 1024
 
 
@@ -283,7 +283,7 @@ def test_main_rejects_a_bad_budget(
     monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("VLLM_MODEL", "stub")
     monkeypatch.setenv("VLLM_CHECK_MAX_TOKENS", "lots")
-    assert ttc.main() == 2
+    assert ttc.main([]) == 2
     assert "VLLM_CHECK_MAX_TOKENS" in capsys.readouterr().err
 
 
@@ -302,3 +302,61 @@ def test_a_reply_from_another_model_fails(capsys: pytest.CaptureFixture[str]) ->
     out = capsys.readouterr().out
     assert "'stub'" in out and "'qwen/qwen3-8b'" in out
     assert len(completions.requests) == 1
+
+
+# --- tool choice (unnamed mode) ----------------------------------------------
+
+
+def _user_turns(request: dict[str, Any]) -> list[str]:
+    return [m["content"] for m in request["messages"] if m["role"] in ("system", "user")]
+
+
+def test_unnamed_mode_never_names_a_tool() -> None:
+    client, completions = _client([GOOD_STEP_1, GOOD_STEP_2])
+    assert ttc.run(client, "stub", {}, mode="unnamed") is True
+    tool_names = [t["function"]["name"] for t in ttc.TOOLS]
+    for request in completions.requests:
+        for text in _user_turns(request):
+            assert not any(name in text for name in tool_names), text
+
+
+def test_unnamed_mode_lets_the_model_carry_on_after_the_shortlist() -> None:
+    client, completions = _client([GOOD_STEP_1, GOOD_STEP_2])
+    assert ttc.run(client, "stub", {}, mode="unnamed") is True
+    # The second request ends with the tool result, not a new user turn.
+    assert completions.requests[1]["messages"][-1]["role"] == "tool"
+
+
+def test_named_mode_names_the_tools() -> None:
+    client, completions = _client([GOOD_STEP_1, GOOD_STEP_2])
+    assert ttc.run(client, "stub", {}, mode="named") is True
+    assert "get_shortlist" in _user_turns(completions.requests[0])[-1]
+    assert "submit_inspection_plan" in completions.requests[1]["messages"][-1]["content"]
+
+
+def test_a_model_that_answers_in_prose_fails_unnamed_mode(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prose = _reply(content="Probably three hulls are worth inspecting.", finish_reason="stop")
+    client, _ = _client([prose])
+    assert ttc.run(client, "stub", {}, mode="unnamed") is False
+    assert "FAIL [stub, unnamed]: step 1 did not call get_shortlist" in capsys.readouterr().out
+
+
+def test_an_unknown_mode_is_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown mode"):
+        ttc.opening_messages("guess")
+
+
+def test_both_modes_run_and_any_failure_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prose = _reply(content="Three.", finish_reason="stop")
+    client, completions = _client([GOOD_STEP_1, GOOD_STEP_2, prose])
+    monkeypatch.setattr(ttc, "OpenAI", lambda **_: client)
+    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("VLLM_MODEL", "stub")
+    assert ttc.main(["--mode", "both"]) == 1
+    out = capsys.readouterr().out
+    assert "PASS [stub, named]" in out and "FAIL [stub, unnamed]" in out
+    assert len(completions.requests) == 3

@@ -15,10 +15,18 @@ as "the harness works and tool-calling is at least possible at this size,"
 not as the model choice itself. Rerun this unchanged once a real candidate
 is reachable.
 
+Two modes. ``--mode named`` (the default) names the tool to call in each user
+turn, so it tests tool *calling*. ``--mode unnamed`` only asks "How many hulls
+are worth inspecting today?" and then lets the model carry on after the
+shortlist without another user turn, so the model has to choose both tools
+itself: that tests tool *choice*, is closer to the real agent, and is harder
+for small models. ``--mode both`` runs one after the other.
+
 Usage:
     VLLM_MODEL=qwen2.5-3b-instruct python -I scripts/llm/test_tool_calling.py
+    VLLM_MODEL=qwen/qwen3-8b python -I scripts/llm/test_tool_calling.py --mode both
     VLLM_MODEL=qwen_qwen3.5-4b VLLM_REASONING_EFFORT=none \
-        python -I scripts/llm/test_tool_calling.py
+        python -I scripts/llm/test_tool_calling.py --mode unnamed
 
 Each request gives up after VLLM_CHECK_TIMEOUT seconds (default 60) with no
 retry, so a stalled server fails the check quickly instead of hanging for the
@@ -33,6 +41,7 @@ model is loaded, so a typo would otherwise test the wrong model.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -47,6 +56,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_vllm import DEFAULT_MAX_TOKENS, parse_max_tokens  # noqa: E402
 
 BUDGET = 3
+MODES = {
+    "named": "each user turn names the tool to call (tool calling)",
+    "unnamed": "the question names no tool; the model must choose (tool choice)",
+}
 # Seconds the client waits for each request before giving up.
 DEFAULT_TIMEOUT_SECONDS = 60.0
 
@@ -226,22 +239,60 @@ def check_plan_call(
     return hulls
 
 
-def run(
-    client: Any, model: str, extra_body: dict[str, Any], max_tokens: int = DEFAULT_MAX_TOKENS
-) -> bool:
-    messages: list[dict[str, Any]] = [
-        {
-            "role": "system",
-            "content": (
-                f"You are a port-state-control inspection planner. Today's budget "
-                f"is K={BUDGET} hulls."
-            ),
-        },
-        {
+def opening_messages(mode: str) -> list[dict[str, Any]]:
+    """The system and first user turn for a mode (see MODES)."""
+    if mode == "named":
+        return [
+            {
+                "role": "system",
+                "content": (
+                    f"You are a port-state-control inspection planner. Today's budget "
+                    f"is K={BUDGET} hulls."
+                ),
+            },
+            {
+                "role": "user",
+                "content": "Call get_shortlist to see the top 5 candidate hulls before deciding.",
+            },
+        ]
+    if mode == "unnamed":
+        return [
+            {
+                "role": "system",
+                "content": (
+                    f"You are a port-state-control inspection planner. Today's budget "
+                    f"is K={BUDGET} hulls, and a plan uses the whole budget. Work "
+                    "through the tools you are given: a plan counts only once it has "
+                    "been submitted."
+                ),
+            },
+            {"role": "user", "content": "How many hulls are worth inspecting today?"},
+        ]
+    raise ValueError(f"unknown mode {mode!r}; expected one of {', '.join(MODES)}")
+
+
+def follow_up_message(mode: str) -> dict[str, Any] | None:
+    """The user turn sent after the shortlist, or None to let the model carry on alone."""
+    if mode == "named":
+        return {
             "role": "user",
-            "content": "Call get_shortlist to see the top 5 candidate hulls before deciding.",
-        },
-    ]
+            "content": (
+                f"Submit your inspection plan for exactly {BUDGET} hulls from that "
+                "shortlist, each with a one-sentence reason, using submit_inspection_plan."
+            ),
+        }
+    return None
+
+
+def run(
+    client: Any,
+    model: str,
+    extra_body: dict[str, Any],
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    mode: str = "named",
+) -> bool:
+    messages = opening_messages(mode)
+    print(f"Mode {mode!r}: {MODES[mode]}")
     try:
         response = ask(
             client,
@@ -269,15 +320,9 @@ def run(
                 "content": json.dumps(shortlist),
             }
         )
-        messages.append(
-            {
-                "role": "user",
-                "content": (
-                    f"Submit your inspection plan for exactly {BUDGET} hulls from that "
-                    "shortlist, each with a one-sentence reason, using submit_inspection_plan."
-                ),
-            }
-        )
+        follow_up = follow_up_message(mode)
+        if follow_up is not None:
+            messages.append(follow_up)
         response = ask(
             client,
             2,
@@ -290,15 +335,31 @@ def run(
         )
         hulls = check_plan_call(response, shortlist, BUDGET)
     except StepFailed as exc:
-        print(f"FAIL [{model}]: {exc}")
+        print(f"FAIL [{model}, {mode}]: {exc}")
         return False
 
     print(f"  step 2 OK: submitted {len(hulls)} hulls, each from the shortlist, each reasoned")
-    print(f"PASS [{model}]")
+    print(f"PASS [{model}, {mode}]")
     return True
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--mode",
+        choices=[*MODES, "both"],
+        default="named",
+        help="named: each user turn names the tool to call (tests tool calling). "
+        "unnamed: the user only asks the question and the model must choose the "
+        "tools itself (tests tool choice; harder). both: run named then unnamed. "
+        "Default: named.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    modes = list(MODES) if args.mode == "both" else [args.mode]
     base_url = os.environ.get("VLLM_BASE_URL")
     model = os.environ.get("VLLM_MODEL")
     api_key = os.environ.get("VLLM_API_KEY", "not-needed-unless-the-server-requires-one")
@@ -319,7 +380,9 @@ def main() -> int:
 
     # No retries: a retried timeout would triple the wait before the check fails.
     client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0)
-    return 0 if run(client, model, extra_body, max_tokens) else 1
+    # Run every requested mode, even after a failure, so one run reports both.
+    results = [run(client, model, extra_body, max_tokens, mode) for mode in modes]
+    return 0 if all(results) else 1
 
 
 if __name__ == "__main__":
