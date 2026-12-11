@@ -400,10 +400,37 @@ Set or fit from data:
   hulls (pilot measurement).
 - Two active MMSIs for the same hull in 15 to 20% of hulls (pilot
   measurement).
-- Missing fields from one day of Danish AIS: draught 28%, navigational status
-  17%, cargo type 83%, IMO 42%.
-- AIS gap rates, gap lengths and position jump rates: measured on Danish AIS
-  in weeks 1 and 2.
+- Missing fields from one day of Danish AIS (26 Feb 2025, Class A/B vessel
+  reports): draught 20.5%, navigational status 8.8%, cargo type 83.5%, IMO
+  36.9%.
+- AIS gap rates, gap lengths and position jump rates: measured on the same
+  day of Danish AIS with `scripts/analysis/measure_danish_ais_noise.py`
+  (figures in `docs/evidence_log.md`). Gaps over 15 minutes occur in 0.070%
+  of consecutive-report transitions, with median length 29.7 minutes, 90th
+  percentile 135.6 and 99th percentile 550.3. Implied speeds over 60 knots
+  occur in 0.123% of transitions, mostly GPS scatter over one to five
+  seconds. The no-position-fix rate (0.63% of reports) sets `ais_off_prob`
+  and the jump rate sets `position_jump_prob`; the gap rate and gap lengths
+  do not set a parameter yet (issue #14).
+
+**Warm start (assumption).** Section 1.2 requires day-0 hulls and replacement
+hulls to carry an identity history drawn from the same distribution, but the
+pilot data cannot say what that distribution is: it gives a rate, not ages.
+The simulator therefore samples an age uniformly between 1 and 14 years (the
+AIS era), draws the number of prior MMSIs from a Poisson distribution at the
+hull's per-year churn rate over that age, and gives each retired identity four
+AIS messages spread across its active window, ending at day 0. Both the age
+bounds and the message count are assumptions, marked as such in
+``config/simulator.yaml``; the churn rates are the measured input.
+
+The warm start is checked against one number from the pilot. Over full
+identity history, the pilot's churn count separates shadow hulls from others
+at AUC 0.84 (Section 1 of the plan, and ``docs/backtest/`` for the time
+split). With the warm start, the same count computed from history alone on
+day 0 gives 0.851 on evaluation seed 2001, so the sampled history is
+distributing churn the way the pilot measured it. This is a calibration check
+on the *simulator*, not a claim that the rule predicts anything: the
+prospective figure for the same rule is 0.56 to 0.62.
 
 The pilot catch figures (random 1.0, churn rule 12.5, scorer 9.4 per 20
 inspections) are a **plausibility range only**. Three reasons:

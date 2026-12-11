@@ -74,11 +74,17 @@ class SimulatorConfig:
     # consecutive reports - a threshold that assumes reporting every few
     # seconds, far more often than this simulator's messages_per_hull_per_day
     # models, so it does not map onto a single per-slot probability here.
+    # One difference is accepted at this granularity: a real no-fix report
+    # still carries MMSI, IMO and name (only the position is a sentinel),
+    # while ais_off_prob drops the whole message, identity evidence included.
     ais_off_prob: float = 0.0063
-    # Matches the position-jump rate measured on real Danish AIS directly:
-    # both are a rate per consecutive-message transition, so the mapping is
-    # exact, unlike ais_off_prob above.
-    position_jump_prob: float = 0.00117
+    # Matches the position-jump rate measured on real Danish AIS per
+    # examined consecutive-message transition, the same unit as this
+    # per-message probability. Caveat: most of the measured jumps are under
+    # 100 m over one to five seconds (GPS scatter at one-second timestamp
+    # resolution), while a jump here is a random position anywhere on the
+    # globe; issue #14 is to refit this.
+    position_jump_prob: float = 0.00123
 
     # Measured marginals (plan Section 2.1 and 2.3; simulation_rules.md
     # Section 5). MMSI churn is per vessel-year; the generator converts it to
@@ -87,16 +93,30 @@ class SimulatorConfig:
     clean_mmsi_churn_per_year: float = 0.18
     concurrent_mmsi_rate: float = 0.175
 
+    # Warm start (simulation_rules.md 1.2). Day-0 hulls and replacement hulls
+    # carry a prior identity history, drawn from the distribution below, so
+    # that identity-churn features are not degenerate at the start of a run.
+    # Only the churn rates above are measured. The age bounds are an
+    # assumption: the AIS era is about 14 years, and hulls younger than a
+    # year have had little opportunity to churn. The number of prior MMSIs is
+    # then a Poisson draw at the hull's per-year rate over its age, and
+    # ``history_messages_per_mmsi`` sets how many AIS messages each retired
+    # identity leaves behind. See ``docs/specs/simulation_rules.md``
+    # Section 5.
+    warm_start_min_age_years: float = 1.0
+    warm_start_max_age_years: float = 14.0
+    history_messages_per_mmsi: int = 4
+
     # Missing or placeholder AIS fields, measured on one day of real Danish
-    # AIS, restricted to Class A/B vessel reports (docs/evidence_log.md) -
-    # this simulator only emits vessel-type messages, never base stations or
-    # aids to navigation, so the vessel-only figures are the comparable ones.
+    # AIS, restricted to Class A/B vessel reports, SAR aircraft excluded
+    # (docs/evidence_log.md) - this simulator only emits vessel-type messages,
+    # never base stations or aids to navigation, so the vessel-only figures are the comparable ones.
     # ``nav_status`` has no real "missing" value in the schema (it is a
     # required 0-15 code), so the generator uses AIS code 15, "not defined",
     # as the placeholder for a missing reading.
-    draft_missing_rate: float = 0.207
-    nav_status_missing_rate: float = 0.087
-    imo_missing_rate: float = 0.371
+    draft_missing_rate: float = 0.205
+    nav_status_missing_rate: float = 0.088
+    imo_missing_rate: float = 0.369
 
     @property
     def n_shadow(self) -> int:
