@@ -241,7 +241,9 @@ def run(
         shortlist = FAKE_SHORTLIST[:m]
         print(f"  step 1 OK: called get_shortlist with {call.function.arguments}")
 
-        messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump()]})
+        # "" rather than None: valid either way per the OpenAI schema, but some
+        # OpenAI-compatible servers reject a null assistant content.
+        messages.append({"role": "assistant", "content": "", "tool_calls": [call.model_dump()]})
         messages.append(
             {
                 "role": "tool",

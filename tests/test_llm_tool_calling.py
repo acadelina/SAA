@@ -154,6 +154,8 @@ def test_a_valid_exchange_passes(capsys: pytest.CaptureFixture[str]) -> None:
     assert "PASS [stub]" in capsys.readouterr().out
     replayed = completions.requests[1]["messages"]
     assert replayed[2]["role"] == "assistant"
+    assert replayed[2]["content"] == ""
+    assert replayed[2]["tool_calls"][0]["id"] == "call_1"
     assert replayed[3] == {
         "role": "tool",
         "tool_call_id": "call_1",
