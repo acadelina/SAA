@@ -84,13 +84,54 @@ FAKE_SHORTLIST = [
 ]
 
 
-def _tool_call(response: Any) -> Any | None:
+class StepFailed(Exception):
+    """A step of the exchange did not produce what the check needs."""
+
+
+def first_tool_call(response: Any) -> Any | None:
+    """The first tool call of the reply, or None if the model answered in prose."""
     message = response.choices[0].message
     calls = message.tool_calls or []
     return calls[0] if calls else None
 
 
-def run(client: OpenAI, model: str, extra_body: dict[str, Any]) -> bool:
+def check_shortlist_call(response: Any) -> Any:
+    """Step 1: the reply must call get_shortlist. Returns the call, or raises StepFailed."""
+    call = first_tool_call(response)
+    if call is None or call.function.name != "get_shortlist":
+        raise StepFailed(f"step 1 did not call get_shortlist (got {call})")
+    return call
+
+
+def check_plan_call(
+    response: Any, shortlist: list[dict[str, Any]], budget: int
+) -> list[dict[str, Any]]:
+    """Step 2: the reply must submit exactly ``budget`` reasoned hulls from ``shortlist``.
+
+    Returns the submitted hulls, or raises StepFailed saying what was wrong.
+    """
+    call = first_tool_call(response)
+    if call is None or call.function.name != "submit_inspection_plan":
+        raise StepFailed(f"step 2 did not call submit_inspection_plan (got {call})")
+
+    try:
+        args = json.loads(call.function.arguments)
+        hulls = args["hulls"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise StepFailed(f"step 2 arguments were not well-formed: {exc}") from None
+
+    known_imos = {h["imo"] for h in shortlist}
+    if not isinstance(hulls, list) or len(hulls) != budget:
+        count = len(hulls) if isinstance(hulls, list) else type(hulls).__name__
+        raise StepFailed(f"asked for {budget} hulls, got {count}")
+    if not all(isinstance(h, dict) and h.get("imo") in known_imos for h in hulls):
+        raise StepFailed(f"plan references hulls outside the shortlist: {hulls}")
+    if not all(h.get("reason") for h in hulls):
+        raise StepFailed(f"at least one hull has no reason: {hulls}")
+    return hulls
+
+
+def run(client: Any, model: str, extra_body: dict[str, Any]) -> bool:
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
@@ -104,58 +145,36 @@ def run(client: OpenAI, model: str, extra_body: dict[str, Any]) -> bool:
             "content": "Call get_shortlist to see the top 5 candidate hulls before deciding.",
         },
     ]
-    response = client.chat.completions.create(
-        model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
-    )
-    call = _tool_call(response)
-    if call is None or call.function.name != "get_shortlist":
-        print(f"FAIL [{model}]: step 1 did not call get_shortlist (got {call})")
-        return False
-    print(f"  step 1 OK: called get_shortlist with {call.function.arguments}")
-
-    messages.append(
-        {"role": "assistant", "content": None, "tool_calls": [call.model_dump()]}
-    )
-    messages.append(
-        {
-            "role": "tool",
-            "tool_call_id": call.id,
-            "content": json.dumps(FAKE_SHORTLIST),
-        }
-    )
-    messages.append(
-        {
-            "role": "user",
-            "content": (
-                f"Submit your inspection plan for exactly {BUDGET} hulls from that "
-                "shortlist, each with a one-sentence reason, using submit_inspection_plan."
-            ),
-        }
-    )
-    response = client.chat.completions.create(
-        model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
-    )
-    call = _tool_call(response)
-    if call is None or call.function.name != "submit_inspection_plan":
-        print(f"FAIL [{model}]: step 2 did not call submit_inspection_plan (got {call})")
-        return False
-
     try:
-        args = json.loads(call.function.arguments)
-        hulls = args["hulls"]
-    except (json.JSONDecodeError, KeyError, TypeError) as exc:
-        print(f"FAIL [{model}]: step 2 arguments were not well-formed: {exc}")
-        return False
+        response = client.chat.completions.create(
+            model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
+        )
+        call = check_shortlist_call(response)
+        print(f"  step 1 OK: called get_shortlist with {call.function.arguments}")
 
-    known_imos = {h["imo"] for h in FAKE_SHORTLIST}
-    if len(hulls) != BUDGET:
-        print(f"FAIL [{model}]: asked for {BUDGET} hulls, got {len(hulls)}")
-        return False
-    if not all(isinstance(h, dict) and h.get("imo") in known_imos for h in hulls):
-        print(f"FAIL [{model}]: plan references hulls outside the shortlist: {hulls}")
-        return False
-    if not all(h.get("reason") for h in hulls):
-        print(f"FAIL [{model}]: at least one hull has no reason: {hulls}")
+        messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump()]})
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(FAKE_SHORTLIST),
+            }
+        )
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"Submit your inspection plan for exactly {BUDGET} hulls from that "
+                    "shortlist, each with a one-sentence reason, using submit_inspection_plan."
+                ),
+            }
+        )
+        response = client.chat.completions.create(
+            model=model, messages=messages, tools=TOOLS, temperature=0, extra_body=extra_body
+        )
+        hulls = check_plan_call(response, FAKE_SHORTLIST, BUDGET)
+    except StepFailed as exc:
+        print(f"FAIL [{model}]: {exc}")
         return False
 
     print(f"  step 2 OK: submitted {len(hulls)} hulls, each from the shortlist, each reasoned")
@@ -163,23 +182,22 @@ def run(client: OpenAI, model: str, extra_body: dict[str, Any]) -> bool:
     return True
 
 
-def main() -> None:
+def main() -> int:
     base_url = os.environ.get("VLLM_BASE_URL")
     model = os.environ.get("VLLM_MODEL")
     api_key = os.environ.get("VLLM_API_KEY", "not-needed-unless-the-server-requires-one")
     reasoning_effort = os.environ.get("VLLM_REASONING_EFFORT")
     if not base_url or not model:
         print("VLLM_BASE_URL and VLLM_MODEL must both be set", file=sys.stderr)
-        raise SystemExit(2)
+        return 2
 
     extra_body: dict[str, Any] = {}
     if reasoning_effort:
         extra_body["reasoning_effort"] = reasoning_effort
 
     client = OpenAI(base_url=base_url, api_key=api_key)
-    passed = run(client, model, extra_body)
-    raise SystemExit(0 if passed else 1)
+    return 0 if run(client, model, extra_body) else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
