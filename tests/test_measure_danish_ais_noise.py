@@ -171,3 +171,58 @@ def test_main_writes_json_with_the_lists(
     keys = {line.split(":", 1)[0] for line in printed.splitlines()}
     assert "gap_lengths_minutes" not in keys
     assert "hull_days" not in keys
+
+
+def test_jump_distances_are_kept(result: dict[str, Any]) -> None:
+    # Hull B's 504-knot step: 0.14 degrees of latitude, about 15.6 km.
+    (distance,) = result["jump_distances_km"]
+    assert distance == pytest.approx(15.57, abs=0.01)
+    assert result["large_position_jumps"] == 1
+    assert result["large_jump_returns"] == 0
+    assert result["displaced_position_events"] == 1
+    assert result["displaced_position_rate_per_transition"] == pytest.approx(1 / 4)
+
+
+_HEADER = (
+    "# Timestamp,Type of mobile,MMSI,Latitude,Longitude,Navigational status,"
+    "IMO,Draught,Cargo type\n"
+)
+
+
+def _row(ts: str, lat: float, lon: float = 10.0, mmsi: str = "211000009") -> str:
+    return f"26/02/2025 {ts},Class A,{mmsi},{lat},{lon},Moored,Unknown,5.0,\n"
+
+
+def test_one_displaced_report_is_one_event_not_two(tmp_path: Path) -> None:
+    # Moored at 55.0 N, one report 50 km north, then back: two large jumps,
+    # the second a return, so one displaced-position event. Then a single
+    # one-way large jump that never comes back.
+    path = tmp_path / "displaced.csv"
+    path.write_text(
+        _HEADER
+        + _row("00:00:00", 55.0)
+        + _row("00:00:10", 55.45)
+        + _row("00:00:20", 55.0)
+        + _row("00:00:30", 55.0)
+        + _row("00:00:40", 56.0),
+        encoding="utf-8",
+    )
+    result = noise.measure(str(path))
+    assert result["position_jump_count"] == 3
+    assert result["large_position_jumps"] == 3
+    assert result["large_jump_returns"] == 1
+    assert result["displaced_position_events"] == 2
+    assert len(result["jump_distances_km"]) == 3
+
+
+def test_small_jumps_are_kept_but_are_not_displaced_positions(tmp_path: Path) -> None:
+    # 200 m in one second is a jump (about 389 knots) but only scatter.
+    path = tmp_path / "scatter.csv"
+    path.write_text(
+        _HEADER + _row("00:00:00", 55.0) + _row("00:00:01", 55.0018), encoding="utf-8"
+    )
+    result = noise.measure(str(path))
+    assert result["position_jump_count"] == 1
+    assert result["large_position_jumps"] == 0
+    assert result["displaced_position_events"] == 0
+    assert result["jump_distances_km"][0] == pytest.approx(0.2, abs=0.01)

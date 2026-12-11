@@ -65,6 +65,14 @@ down, so they are fixed here rather than left implicit):
   two-second interval a few tens of metres of GPS scatter already exceed
   60 knots; the breakdown shows how much of the jump count is that kind of
   scatter rather than a real displaced position.
+* Displaced reports. A jump covering more than 1 km (LARGE_JUMP_KM) is a
+  large jump: a reported position that is really somewhere else, not GPS
+  scatter. One wrong report among good ones produces two large jumps, out
+  to it and back, so a large jump that lands within 1 km of where the
+  previous large jump started is counted as a return, and large jumps
+  minus returns is the number of displaced-position events. The distance
+  of every jump is kept, for fitting the simulator's jump model (issue
+  #14).
 * Rates. Gap and jump rates are reported per transition actually examined
   (a pair of consecutive same-MMSI vessel reports with valid fixes and a
   forward-moving timestamp; for jumps, also at most six hours apart) and,
@@ -99,6 +107,9 @@ GAP_THRESHOLD_MINUTES = 15.0
 JUMP_SPEED_THRESHOLD_KNOTS = 60.0
 # Longest interval checked for a position jump (gaps are counted at any length).
 JUMP_CHECK_MAX_MINUTES = 6 * 60.0
+# A jump longer than this is a displaced position, not GPS scatter; a large
+# jump ending this close to where the previous one started is its return.
+LARGE_JUMP_KM = 1.0
 EARTH_RADIUS_KM = 6371.0
 KM_PER_NM = 1.852
 
@@ -135,7 +146,7 @@ def _empty_buckets(bounds: tuple[float, ...], unit: str) -> dict[str, int]:
 
 #: Result keys that hold per-gap or per-hull-day lists: written by --json,
 #: left out of the text summary.
-DETAIL_KEYS = ("gap_lengths_minutes", "hull_days")
+DETAIL_KEYS = ("gap_lengths_minutes", "jump_distances_km", "hull_days")
 
 
 @dataclass
@@ -143,6 +154,9 @@ class _Track:
     last_ts: datetime
     last_lat: float
     last_lon: float
+    # Where the last transition started, if it was a large jump that was not
+    # itself a return: a large jump back to near here is that jump's return.
+    jumped_from: tuple[float, float] | None = None
 
 
 @dataclass
@@ -219,6 +233,9 @@ def measure(path: str) -> dict[str, object]:
     checked_by_interval = _empty_buckets(INTERVAL_BUCKETS_SECONDS, "s")
     jumps_by_interval = _empty_buckets(INTERVAL_BUCKETS_SECONDS, "s")
     jumps_by_distance = _empty_buckets(DISTANCE_BUCKETS_KM, "km")
+    jump_distances: list[float] = []
+    large_jumps = 0
+    large_jump_returns = 0
     # Pairs whose timestamp does not move forward, neither checked for a gap
     # nor for a jump: two reports in the same second (timestamps have
     # one-second resolution, so elapsed time is zero and speed undefined),
@@ -295,6 +312,7 @@ def measure(path: str) -> dict[str, object]:
             day.reports_with_fix += 1
 
             previous = tracks.get(mmsi)
+            jumped_from: tuple[float, float] | None = None
             if previous is not None:
                 elapsed_minutes = (ts - previous.last_ts).total_seconds() / 60.0
                 if elapsed_minutes == 0:
@@ -329,7 +347,19 @@ def measure(path: str) -> dict[str, object]:
                             _bucket(distance_km, DISTANCE_BUCKETS_KM, "km")
                         ] += 1
                         day.jumps += 1
-            tracks[mmsi] = _Track(last_ts=ts, last_lat=lat, last_lon=lon)
+                        jump_distances.append(distance_km)
+                        if distance_km > LARGE_JUMP_KM:
+                            large_jumps += 1
+                            start = previous.jumped_from
+                            if start is not None and (
+                                _haversine_km(start[0], start[1], lat, lon) <= LARGE_JUMP_KM
+                            ):
+                                large_jump_returns += 1
+                            else:
+                                jumped_from = (previous.last_lat, previous.last_lon)
+            tracks[mmsi] = _Track(
+                last_ts=ts, last_lat=lat, last_lon=lon, jumped_from=jumped_from
+            )
 
     def rate(count: int, denominator: int) -> float | None:
         return count / denominator if denominator else None
@@ -355,6 +385,7 @@ def measure(path: str) -> dict[str, object]:
             "gap_minutes": GAP_THRESHOLD_MINUTES,
             "jump_knots": JUMP_SPEED_THRESHOLD_KNOTS,
             "jump_check_max_minutes": JUMP_CHECK_MAX_MINUTES,
+            "large_jump_km": LARGE_JUMP_KM,
         },
         "total_messages": total,
         "distinct_mmsi": len(mmsis),
@@ -380,9 +411,19 @@ def measure(path: str) -> dict[str, object]:
         "jump_checked_transitions_by_interval": checked_by_interval,
         "position_jumps_by_interval": jumps_by_interval,
         "position_jumps_by_distance": jumps_by_distance,
+        "large_position_jumps": large_jumps,
+        "large_jump_returns": large_jump_returns,
+        "displaced_position_events": large_jumps - large_jump_returns,
+        "displaced_position_rate_per_transition": rate(
+            large_jumps - large_jump_returns, jump_checked
+        ),
+        "large_jump_distance_km": summarise(
+            [km for km in jump_distances if km > LARGE_JUMP_KM]
+        ),
         "gap_length_minutes": summarise(gap_minutes),
         "per_hull_day": per_hull_day,
         "gap_lengths_minutes": sorted(gap_minutes),
+        "jump_distances_km": sorted(jump_distances),
         "hull_days": [
             {
                 "mmsi": mmsi,
