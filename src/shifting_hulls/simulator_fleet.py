@@ -150,6 +150,40 @@ def _ship_type(rng: random.Random, is_shadow: bool, config: SimulatorConfig) -> 
     return rng.choice(OTHER_SHIP_TYPES)
 
 
+def _new_hull(
+    rng: random.Random,
+    is_shadow: bool,
+    config: SimulatorConfig,
+    used_mmsi: set[str],
+    used_imo: set[str],
+) -> Hull:
+    """Draw one hull's identity, type and day-0 motion state, without history.
+
+    The order of the draws is fixed: the day-0 fleet of a given seed depends
+    on it, so a change here changes every fleet that was ever generated.
+    """
+    secondary = (
+        random_mmsi(rng, used_mmsi)
+        if rng.random() < config.concurrent_mmsi_rate
+        else None
+    )
+    return Hull(
+        imo=random_imo(rng, used_imo),
+        mmsi=random_mmsi(rng, used_mmsi),
+        secondary_mmsi=secondary,
+        name=random_name(rng),
+        flag=random_flag(rng),
+        call_sign=random_call_sign(rng),
+        ship_type=_ship_type(rng, is_shadow, config),
+        is_shadow=is_shadow,
+        lat=rng.uniform(-60.0, 60.0),
+        lon=rng.uniform(-180.0, 180.0),
+        sog=rng.uniform(0.0, 18.0),
+        cog=rng.uniform(0.0, 360.0),
+        draft=rng.uniform(4.0, 16.0),
+    )
+
+
 def generate_fleet(seed: int, config: SimulatorConfig | None = None) -> Fleet:
     """Build a deterministic day-0 fleet of ``config.n_hulls`` hulls.
 
@@ -167,30 +201,10 @@ def generate_fleet(seed: int, config: SimulatorConfig | None = None) -> Fleet:
     shadow_flags = [True] * n_shadow + [False] * (config.n_hulls - n_shadow)
     rng.shuffle(shadow_flags)
 
-    hulls: list[Hull] = []
-    for is_shadow in shadow_flags:
-        secondary = (
-            random_mmsi(rng, used_mmsi)
-            if rng.random() < config.concurrent_mmsi_rate
-            else None
-        )
-        hulls.append(
-            Hull(
-                imo=random_imo(rng, used_imo),
-                mmsi=random_mmsi(rng, used_mmsi),
-                secondary_mmsi=secondary,
-                name=random_name(rng),
-                flag=random_flag(rng),
-                call_sign=random_call_sign(rng),
-                ship_type=_ship_type(rng, is_shadow, config),
-                is_shadow=is_shadow,
-                lat=rng.uniform(-60.0, 60.0),
-                lon=rng.uniform(-180.0, 180.0),
-                sog=rng.uniform(0.0, 18.0),
-                cog=rng.uniform(0.0, 360.0),
-                draft=rng.uniform(4.0, 16.0),
-            )
-        )
+    hulls = [
+        _new_hull(rng, is_shadow, config, used_mmsi, used_imo)
+        for is_shadow in shadow_flags
+    ]
 
     # Warm start, in a second pass so the draws above are exactly what they
     # were before this existed: a fleet generated from a given seed keeps the
