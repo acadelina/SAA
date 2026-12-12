@@ -1,0 +1,102 @@
+"""The random picker on the simulator reproduces the spec's baseline (Section 1.3).
+
+``scripts/analysis/check_simulator_design.py`` computes the random baseline
+from a bare model of the rules: 1.12 catches per day at a 7-day cooldown and
+1.43 at 30 days, over 200 runs of 30 days. Here the same picker runs on the
+real simulator, through the validator, with eligibility taken from the
+system's own ledger, on the development seeds (Section 6.1: evaluation
+seeds are kept for reported results).
+
+**Tolerance.** One 30-day run of the random picker has a mean with an SD of
+about 0.18 catches per day (measured: 0.177 over these 50 runs, 0.193 over
+the script's 200). The 50 runs here (5 seeds x 10 picker streams) give a
+standard error of about 0.025, and the script's 200 runs about 0.013, so the
+difference between the two has an SE near 0.028. The test allows 0.09,
+a bit over 3 SE: a correct simulator fails it with a probability near 0.1%,
+and a broken rule that moves the baseline by 0.1 or more (no cooldown gives
+about 1.0, a 30-day cooldown 1.43, no replacement much less than 1) is
+caught. Every run is seeded, so the result itself never changes between runs.
+"""
+
+from __future__ import annotations
+
+import statistics
+import sys
+from pathlib import Path
+
+import pytest
+
+from shifting_hulls.closed_loop import random_method, run_closed_loop
+from shifting_hulls.schemas import InspectionOutcome
+from shifting_hulls.simrng import derive_rng
+from shifting_hulls.simulator_config import DEV_SEEDS, SimulatorConfig
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "analysis"))
+
+import check_simulator_design  # noqa: E402
+
+PICKER_STREAMS = 10
+TOLERANCE = 0.09
+
+
+def _random_baseline(config: SimulatorConfig) -> float:
+    """Mean of P over the development seeds and picker streams."""
+    metrics: list[float] = []
+    for seed in DEV_SEEDS:
+        for stream in range(PICKER_STREAMS):
+            rng = derive_rng(seed, "random-picker", stream)
+            run = run_closed_loop(
+                seed,
+                config,
+                30,
+                random_method(rng, config.inspection_budget),
+                method_name="random",
+            )
+            assert [c.active_shadow_count for c in run.day_counts] == [50] * 30
+            metrics.append(run.primary_metric)
+    return statistics.mean(metrics)
+
+
+def _script_baseline(cooldown: int) -> float:
+    runs = 200
+    return statistics.mean(
+        statistics.mean(check_simulator_design.random_run(seed, cooldown))
+        for seed in range(runs)
+    )
+
+
+@pytest.mark.parametrize(("cooldown", "spec_value"), [(7, 1.12), (30, 1.43)])
+def test_random_picker_reproduces_the_spec_baseline(cooldown: int, spec_value: float) -> None:
+    """Acceptance: about 1.12 catches per day at a 7-day cooldown over 30 days."""
+    measured = _random_baseline(SimulatorConfig(clean_cooldown_days=cooldown))
+    expected = _script_baseline(cooldown)
+
+    assert expected == pytest.approx(spec_value, abs=0.02)
+    assert measured == pytest.approx(expected, abs=TOLERANCE)
+
+
+def test_a_loop_run_keeps_every_rule_from_the_outcomes_alone() -> None:
+    config = SimulatorConfig()
+    run = run_closed_loop(
+        1001, config, 30, random_method(derive_rng(1001, "random-picker", 0), 20)
+    )
+    assert len(run.results) == 30 * config.inspection_budget
+    caught: set[str] = set()
+    last_clean: dict[str, int] = {}
+    for result in run.results:
+        assert result.imo not in caught
+        if result.outcome is InspectionOutcome.shadow:
+            caught.add(result.imo)
+        else:
+            if result.imo in last_clean:
+                assert result.day - last_clean[result.imo] >= config.clean_cooldown_days
+            last_clean[result.imo] = result.day
+    assert sum(run.catches) == len(caught)
+
+
+def test_an_invalid_plan_from_the_method_is_an_error() -> None:
+    def repeats(day: int, eligible: list[str]) -> list[str]:
+        return [eligible[0]] * 20
+
+    with pytest.raises(ValueError, match="listed twice"):
+        run_closed_loop(1001, SimulatorConfig(), 1, repeats, method_name="broken")
