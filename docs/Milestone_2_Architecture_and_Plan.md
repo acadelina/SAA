@@ -38,7 +38,7 @@ An AI agent makes that choice, explains each pick, and sends the list back to th
 
 ## 2. Data sources
 
-The project uses **real data** to understand the problem and calibrate the simulator, and **simulated data** to run and evaluate the system. Simulation is needed because real data has almost no ground truth. In one day of Danish AIS (17 million messages from about 3,300 vessels), only 11 to 19 hulls could be linked to a shadow-fleet tag, and two days together give 28 (team counts, not independently re-checked). That is enough to spot-check one model, but far too few to evaluate the whole system. Real data also cannot show how a fleet reacts to the system's inspections.
+The project uses **real data** to understand the problem and calibrate the simulator, and **simulated data** to run and evaluate the system. Simulation is needed because real data has almost no ground truth. In one day of Danish AIS (17 million messages from about 3,050 vessels), only 11 to 19 hulls could be linked to a shadow-fleet tag, and two days together give 28 (team counts, not independently re-checked). That is enough to spot-check one model, but far too few to evaluate the whole system. Real data also cannot show how a fleet reacts to the system's inspections.
 
 ### 2.1 Real data (offline, for calibration and validation)
 
