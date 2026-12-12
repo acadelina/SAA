@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -27,7 +27,7 @@ from shifting_hulls.simulator import (
 from shifting_hulls.simulator_ais import EPOCH, generate_day
 from shifting_hulls.simulator_config import SimulatorConfig, load_config
 from shifting_hulls.simulator_fleet import generate_fleet, generate_replacement
-from shifting_hulls.simulator_history import generate_history
+from shifting_hulls.simulator_history import generate_history, hull_history
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -297,6 +297,25 @@ def test_history_gives_every_prior_identity_its_own_messages() -> None:
     hull_with_history = next(h for h in fleet.hulls if h.prior_mmsis)
     assert seen[hull_with_history.imo] == set(hull_with_history.prior_mmsis)
     assert len(history) == sum(len(h.prior_mmsis) for h in fleet.hulls) * 3
+
+
+def test_hull_history_can_end_at_a_later_entry_time() -> None:
+    """A replacement's history hands over at its entry, as a day-0 hull's does at day 0."""
+    config = SimulatorConfig(n_hulls=200, shadow_fraction=0.3)
+    fleet = generate_fleet(2001, config)
+    hull = next(h for h in fleet.hulls if len(h.prior_mmsis) >= 2)
+
+    at_epoch = hull_history(hull, fleet.seed, config)
+    entry = EPOCH + timedelta(days=12)
+    at_entry = hull_history(hull, fleet.seed, config, end=entry)
+
+    assert len(at_epoch) == len(hull.prior_mmsis) * config.history_messages_per_mmsi
+    shift = [
+        datetime.fromisoformat(str(b["ts"])) - datetime.fromisoformat(str(a["ts"]))
+        for a, b in zip(at_epoch, at_entry, strict=True)
+    ]
+    assert set(shift) == {timedelta(days=12)}
+    assert all(datetime.fromisoformat(str(m["ts"])) < entry for m in at_entry)
 
 
 def test_day_zero_churn_counts_are_not_degenerate() -> None:
