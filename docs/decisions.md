@@ -36,10 +36,18 @@ A no-fix reading is a per-message event, the same shape as a scheduled slot prod
 **D10 · 6 Dec 2026 · CI runs the make targets the README gives a developer.**
 `make install`, `make lint`, `make test` and `make test-integration`, rather than a parallel set of CI-only commands. A green check then means the documented path works on a clean machine. **Proposed**, PR #17.
 
+**D24 · 12 Dec 2026 · AIS gaps are their own process per hull-day, in continuous time.**
+A per-message skip at 20 messages per hull-day (D6) cannot produce the measured silences of half an hour to twenty hours. Each hull-day instead draws a number of gaps (negative binomial, mean 2.144, dispersion 0.218, because 60% of measured hull-days have none and a few have over 30) and a length for each from the measured distribution, as quantile knots, so the measured 50th, 90th and 99th percentiles are reproduced by construction. A scheduled message inside a gap is not sent; the hull keeps moving. The process ignores the cadence on purpose: every measured gap over 15 minutes is drawn, and the cadence only decides which of them a reader can see. At 20 messages per hull-day about 43% of gaps hide at least one message; the rest fall between two messages, as a 30-minute outage would. `ais_off_prob` stays as a residual per-message loss at the measured no-fix rate (D9), not as the gap model. Shadow and clean hulls share the measured values: the spec gives no group a different baseline gap rate. **Proposed**, issue #14.
+
+**D25 · 12 Dec 2026 · Simplifications in the gap model are accepted, not corrected.**
+Hull-days are independent, the gap count is independent of the gap lengths, and gaps stay inside their day, as the measured ones do. A gap that no longer fits in what is left of the day is dropped, which removes about 5% of drawn gaps, all on very gappy hull-days, and leaves the simulated mean count about 6% and the 90th and 99th length percentiles about 4% below the measured ones. Correcting that would mean fitting the count and lengths jointly, for an effect inside the tolerance of a one-day measurement. The adaptation rule's doubling of the gap rate (simulation_rules.md 3.1) multiplies the mean gap count and leaves lengths alone; it applies once adaptation is implemented. **Proposed**, issue #14.
+
+**D26 · 12 Dec 2026 · A position jump is a displaced report over 1 km, not a random point on the globe.**
+Most of the 11,418 measured jumps are GPS scatter of tens of metres over one or two seconds, which is invisible at the simulated cadence. Only jumps over 1 km are modelled: 263 displaced-position events per 9.32 million transitions (2.82e-5 per report, a jump and its immediate return counted once), each moving one report a distance drawn from the 276 measured jumps over 1 km, in a random direction. The old `position_jump_prob` of 0.00123 counted the scatter and placed the report anywhere. **Proposed**, issue #14.
+
 ---
 
 ## Open questions not yet decided
 
 - **Owner and cover per area.** The plan's risk table requires an owner and a cover for each of the three areas, recorded in the issue tracker. Not yet assigned.
 - **Which candidate LLM.** Week 2's done-when includes "LLM chosen". The stand-ins prove the harness works; the 14B candidates have not been reachable yet.
-- **Whether gap lengths need their own model.** Depends on what E2's gap distribution shows once it is recorded, and on whether adaptation needs multi-hour dark periods.
