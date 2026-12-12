@@ -166,6 +166,70 @@ def test_displace_wraps_longitude() -> None:
 
 # --- The model inside the AIS stream (simulator_ais) -----------------------
 
+#: The Danish AIS measurement the default config is fitted to
+#: (docs/evidence_log.md): gap length percentiles in minutes, the mean number
+#: of gaps per hull-day and the share of hull-days with no gap.
+MEASURED_GAP_MINUTES = {50: 29.675, 90: 135.575, 99: 550.334}
+MEASURED_GAPS_PER_HULL_DAY = 2.1436
+MEASURED_SHARE_WITHOUT_GAP = 0.6007
+
+#: Relative tolerance per percentile. With about 40,000 simulated gaps the
+#: sampling error of the 99th percentile is about 5% (the knots are far
+#: apart there), of the 90th about 2% and of the median under 1%. On top of
+#: that, gaps that no longer fit in the day are dropped, and those are the
+#: long ones: that pulls the simulated 90th and 99th percentiles about 4%
+#: below the measured ones (decision D25). Seed 1001 gives 29.2, 130.8 and
+#: 536.3 minutes against the measured 29.7, 135.6 and 550.3.
+TOLERANCE = {50: 0.05, 90: 0.075, 99: 0.10}
+
+#: The same truncation drops about 5% of drawn gaps, all on very gappy
+#: hull-days, so the simulated mean count sits about 6% below the measured
+#: one (2.00 against 2.14 at seed 1001). Hull-days without a gap are not
+#: affected: the first gap always fits.
+COUNT_TOLERANCE = 0.08
+
+
+def _percentile(sorted_values: list[float], pct: float) -> float:
+    position = (len(sorted_values) - 1) * pct / 100.0
+    lower = math.floor(position)
+    upper = min(lower + 1, len(sorted_values) - 1)
+    weight = position - lower
+    return sorted_values[lower] * (1 - weight) + sorted_values[upper] * weight
+
+
+@pytest.fixture(scope="module")
+def simulated_hull_days() -> list[list[tuple[float, float]]]:
+    """Default-config gaps for 20,000 hull-days: 1,000 hulls over 20 days, seed 1001."""
+    config = SimulatorConfig()
+    fleet = generate_fleet(1001, config)
+    return [
+        draw_hull_day_gaps(fleet.seed, day, hull, config)
+        for day in range(20)
+        for hull in fleet.hulls
+    ]
+
+
+def test_simulated_gap_lengths_match_the_measured_percentiles(
+    simulated_hull_days: list[list[tuple[float, float]]],
+) -> None:
+    lengths = sorted(
+        (end - start) / 60.0 for windows in simulated_hull_days for start, end in windows
+    )
+    assert len(lengths) > 30_000
+    for pct, measured in MEASURED_GAP_MINUTES.items():
+        assert _percentile(lengths, pct) == pytest.approx(measured, rel=TOLERANCE[pct])
+
+
+def test_simulated_gaps_per_hull_day_match_the_measurement(
+    simulated_hull_days: list[list[tuple[float, float]]],
+) -> None:
+    counts = [len(windows) for windows in simulated_hull_days]
+    assert sum(counts) / len(counts) == pytest.approx(
+        MEASURED_GAPS_PER_HULL_DAY, rel=COUNT_TOLERANCE
+    )
+    assert counts.count(0) / len(counts) == pytest.approx(MEASURED_SHARE_WITHOUT_GAP, abs=0.02)
+
+
 def _no_noise(**overrides: object) -> SimulatorConfig:
     settings: dict[str, object] = {
         "n_hulls": 30,

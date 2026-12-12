@@ -20,6 +20,9 @@ the simulator schedules:
   overlapping, as the measured gaps (silences between two reports of the
   same day) never do. A gap that no longer fits in what is left of the day
   is dropped, which only happens on the rare hull-days with many long gaps.
+  With the default config that drops about 5% of drawn gaps, the longer
+  ones, and leaves the 90th and 99th percentiles of the simulated lengths
+  about 4% below the measured ones (decision D25).
 
 A scheduled message that falls inside a gap is not sent; the hull keeps
 moving. At the default 20 messages per hull-day (decision D6), most short
