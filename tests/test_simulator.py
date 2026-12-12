@@ -26,7 +26,7 @@ from shifting_hulls.simulator import (
 )
 from shifting_hulls.simulator_ais import EPOCH, generate_day
 from shifting_hulls.simulator_config import SimulatorConfig, load_config
-from shifting_hulls.simulator_fleet import generate_fleet
+from shifting_hulls.simulator_fleet import generate_fleet, generate_replacement
 from shifting_hulls.simulator_history import generate_history
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -317,6 +317,63 @@ def test_day_zero_churn_counts_are_not_degenerate() -> None:
         len(counts.get(h.imo, set())) for h in fleet.hulls if h.is_shadow
     ]
     assert any(count > 1 for count in shadow_counts)
+
+
+def _issued_identifiers(config: SimulatorConfig) -> tuple[set[str], set[str]]:
+    fleet = generate_fleet(2001, config)
+    used_mmsi = {h.mmsi for h in fleet.hulls}
+    used_mmsi.update(h.secondary_mmsi for h in fleet.hulls if h.secondary_mmsi)
+    used_mmsi.update(m for h in fleet.hulls for m in h.prior_mmsis)
+    return used_mmsi, {h.imo for h in fleet.hulls}
+
+
+def test_replacement_is_a_new_shadow_hull_with_fresh_identifiers() -> None:
+    config = SimulatorConfig(n_hulls=200)
+    used_mmsi, used_imo = _issued_identifiers(config)
+    taken_mmsi, taken_imo = set(used_mmsi), set(used_imo)
+
+    hull = generate_replacement(2001, 0, config, used_mmsi, used_imo)
+
+    assert hull.is_shadow
+    assert is_valid_imo(hull.imo)
+    assert hull.imo not in taken_imo
+    assert hull.mmsi not in taken_mmsi
+    assert not set(hull.prior_mmsis) & taken_mmsi
+    assert hull.imo in used_imo and hull.mmsi in used_mmsi, "new identifiers are reserved"
+
+
+def test_replacement_depends_only_on_seed_and_index() -> None:
+    config = SimulatorConfig(n_hulls=200)
+    first = generate_replacement(2001, 3, config, *_issued_identifiers(config))
+    again = generate_replacement(2001, 3, config, *_issued_identifiers(config))
+    other = generate_replacement(2001, 4, config, *_issued_identifiers(config))
+    assert first == again
+    assert first.imo != other.imo
+
+
+def test_replacement_warm_start_matches_the_day_zero_shadow_distribution() -> None:
+    """Section 1.2: replacements draw their history like day-0 shadow hulls."""
+    config = SimulatorConfig(n_hulls=2000, shadow_fraction=0.5)
+    fleet = generate_fleet(2001, config)
+    day0 = [len(h.prior_mmsis) for h in fleet.hulls if h.is_shadow]
+
+    used_mmsi, used_imo = _issued_identifiers(config)
+    replacements = [
+        generate_replacement(2001, index, config, used_mmsi, used_imo)
+        for index in range(1000)
+    ]
+    later = [len(h.prior_mmsis) for h in replacements]
+
+    day0_mean = sum(day0) / len(day0)
+    later_mean = sum(later) / len(later)
+    # Both are about 4.9 with a per-hull SD of about 3, so the difference of
+    # two means over 1000 hulls has an SD near 0.13; 0.5 is about 4 SD.
+    assert abs(day0_mean - later_mean) < 0.5
+    tankers = sum(1 for h in replacements if 80 <= h.ship_type <= 89) / len(replacements)
+    assert tankers > 0.9
+    ages = [h.age_years for h in replacements]
+    assert min(ages) >= config.warm_start_min_age_years
+    assert max(ages) <= config.warm_start_max_age_years
 
 
 def test_redis_stream_publisher_satisfies_the_protocol() -> None:

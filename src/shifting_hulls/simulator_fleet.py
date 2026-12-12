@@ -16,10 +16,12 @@ a run. ``simulator_history`` turns this history into AIS messages dated before
 day 0, and the same sampler is what the replacement rule uses for a hull that
 enters mid-run.
 
-Catches, replacement, cooldown, hull adaptation and the compliance and
-inspection-result streams are later milestones and are not modelled here;
-this module only builds the day-0 state that the AIS stream (``simulator_ais``)
-reads and mutates one simulated day at a time.
+This module builds the day-0 state that the AIS stream (``simulator_ais``)
+reads and mutates one simulated day at a time, and the single shadow hull
+that replaces a caught one (``generate_replacement``). When a replacement
+enters, and everything else about catches and cooldown, is decided by
+``simulator_world``. Hull adaptation and the compliance and
+inspection-result streams are not modelled here.
 """
 
 from __future__ import annotations
@@ -123,8 +125,8 @@ def sample_identity_history(
 ) -> IdentityHistory:
     """Draw an age and the prior MMSIs for a hull of the given kind.
 
-    Used for every hull of the day-0 fleet and, when the replacement rule
-    arrives, for each hull that enters mid-run: the spec requires both to be
+    Used for every hull of the day-0 fleet and for each replacement hull that
+    enters mid-run (``generate_replacement``): the spec requires both to be
     drawn from the same distribution, so both go through this function.
 
     ``used_mmsi`` is the shared pool of identifiers already taken; the retired
@@ -220,3 +222,34 @@ def generate_fleet(seed: int, config: SimulatorConfig | None = None) -> Fleet:
         hull.prior_mmsis = history.prior_mmsis
 
     return Fleet(seed=seed, hulls=hulls)
+
+
+def generate_replacement(
+    seed: int,
+    index: int,
+    config: SimulatorConfig,
+    used_mmsi: set[str],
+    used_imo: set[str],
+) -> Hull:
+    """Build the ``index``-th replacement shadow hull of a run (0 for the first).
+
+    A replacement is a new hull with a new IMO, drawn exactly like a day-0
+    shadow hull: the same identity, type and motion draws (``_new_hull``) and
+    the same warm-start sampler, with the warm start seeded the same way as on
+    day 0 (``simulation_rules.md`` Section 1.2).
+
+    The draws depend only on ``(seed, index)``, not on which hull was caught
+    or by which method. So the n-th replacement of a seed is the same hull for
+    every method, which keeps the exogenous draws paired across methods as
+    Section 6.1 asks. ``used_mmsi`` and ``used_imo`` must hold every identifier
+    already issued in the run, retired ones included; the new identifiers are
+    reserved in them.
+    """
+    rng = derive_rng(seed, "replacement", index)
+    hull = _new_hull(rng, True, config, used_mmsi, used_imo)
+    history = sample_identity_history(
+        derive_rng(seed, "warm-start", hull.imo), True, config, used_mmsi
+    )
+    hull.age_years = history.age_years
+    hull.prior_mmsis = history.prior_mmsis
+    return hull
