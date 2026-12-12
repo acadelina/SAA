@@ -1,20 +1,32 @@
-"""Writes a daily inspection plan to PostgreSQL.
+"""Writes daily inspection plans, and the validator's decisions, to PostgreSQL.
 
-The "logged plan" end of Week 2's thin vertical slice: a plan is a method
-name, a day and a budget, plus its ranked items. There is no validator,
-eligibility, cooldown or feedback yet - a plan here is exactly what its
-ranker produced, never checked against the rules in
-``docs/specs/simulation_rules.md``. Those checks, and submitting the plan
-back to the simulator, are later milestones.
+A plan is a method name, a day and a budget, plus its ranked items. Every
+plan goes through the plan validator (``shifting_hulls.plan_validator``)
+first, and ``write_decision`` stores what it decided: the accepted plan, or
+the rejected plan together with the fallback that replaced it
+(``docs/specs/simulation_rules.md`` 1.3: both are logged). Submitting the
+plan back to the simulator is the daily cycle's job, not this module's.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from shifting_hulls.baselines import RankedHull
+from shifting_hulls.plan_validator import PlanDecision
+
+ACCEPTED = "accepted"
+REJECTED = "rejected"
+FALLBACK = "fallback"
+
+
+def plan_id_for(day: int, method: str) -> str:
+    """The plan id for ``method`` on ``day``; the same inputs give the same id."""
+    return f"p-{day:04d}-{method}"
 
 
 def write_plan(
@@ -23,21 +35,34 @@ def write_plan(
     method: str,
     budget: int,
     ranked: Sequence[RankedHull],
+    *,
+    status: str = ACCEPTED,
+    detail: Mapping[str, Any] | None = None,
+    plan_id: str | None = None,
 ) -> str:
     """Write the top ``budget`` hulls from ``ranked`` as a plan. Returns the plan id.
 
-    ``plan_id`` is derived from ``day`` and ``method``, so rerunning the same
-    day and method is idempotent (``ON CONFLICT DO NOTHING``) rather than
-    creating a second, competing plan.
+    ``plan_id`` defaults to one derived from ``day`` and ``method``, so
+    rerunning the same day and method is idempotent (``ON CONFLICT DO
+    NOTHING``) rather than creating a second, competing plan. ``status`` and
+    ``detail`` record what the validator made of the plan (see
+    ``sql/001_init.sql``).
     """
-    plan_id = f"p-{day:04d}-{method}"
+    plan_id = plan_id or plan_id_for(day, method)
     top = ranked[:budget]
     with conn.transaction():
         conn.execute(
-            "INSERT INTO plans (plan_id, day, method, budget) "
-            "VALUES (%s, %s, %s, %s) "
+            "INSERT INTO plans (plan_id, day, method, budget, status, detail) "
+            "VALUES (%s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (plan_id) DO NOTHING",
-            (plan_id, day, method, budget),
+            (
+                plan_id,
+                day,
+                method,
+                budget,
+                status,
+                None if detail is None else Jsonb(dict(detail)),
+            ),
         )
         for rank, hull in enumerate(top, start=1):
             conn.execute(
@@ -53,3 +78,46 @@ def write_plan(
                 ),
             )
     return plan_id
+
+
+def write_decision(
+    conn: psycopg.Connection,
+    decision: PlanDecision,
+    *,
+    method: str,
+    fallback_method: str,
+    budget: int,
+    scores: Mapping[str, float],
+) -> str:
+    """Store a validator decision and return the id of the plan that is executed.
+
+    An accepted plan is one row with status ``accepted``. A rejected plan is
+    stored under ``method`` with status ``rejected``, no items, and its
+    proposed items and the validator's reasons in ``detail``; the fallback is
+    stored under its own plan id with status ``fallback`` and the id of the
+    plan it replaces. ``scores`` gives each hull's score under the ranking
+    the items came from.
+    """
+    items = [RankedHull(imo=imo, score=scores.get(imo, 0.0)) for imo in decision.hulls]
+    if not decision.fell_back:
+        return write_plan(conn, decision.day, method, budget, items)
+
+    rejected_id = write_plan(
+        conn,
+        decision.day,
+        method,
+        budget,
+        [],
+        status=REJECTED,
+        detail={"proposed": list(decision.proposed), "reasons": list(decision.reasons)},
+    )
+    return write_plan(
+        conn,
+        decision.day,
+        fallback_method,
+        budget,
+        items,
+        status=FALLBACK,
+        detail={"replaces": rejected_id},
+        plan_id=f"{rejected_id}-fallback",
+    )
