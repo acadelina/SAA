@@ -15,11 +15,12 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -30,9 +31,15 @@ from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.consumer import RedisStreamSource, process_message, run_consumer
 from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
+from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
 from shifting_hulls.plans import write_plan
+from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.stores import PostgresStore
 from tests.test_schemas import ais_payload, compliance_payload
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "pipeline"))
+
+import run_day  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -641,3 +648,109 @@ def test_write_plan_is_idempotent_and_respects_the_budget(
     write_plan(db, day=3, method="churn_rule", budget=2, ranked=ranked)
     assert db.execute("SELECT count(*) FROM plans").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM plan_items").fetchone()[0] == 2
+
+
+def _insert_ais(db: psycopg.Connection, imo: str | None, mmsi: str, day: float) -> None:
+    db.execute(
+        "INSERT INTO clean_ais (message_id, ts, mmsi, imo, name, flag, call_sign, lat, lon, "
+        "sog, cog, heading, nav_status, ship_type) "
+        "VALUES (%s, %s, %s, %s, 'SUN STAR1', 'PA', 'A1234', 1, 1, 10, 90, 90, 0, 80)",
+        (f"ais:{imo}:{mmsi}:{day}", EPOCH + timedelta(days=day), mmsi, imo),
+    )
+
+
+def _insert_result(db: psycopg.Connection, day: int, imo: str, outcome: str) -> None:
+    db.execute(
+        "INSERT INTO clean_results (message_id, day, plan_id, imo, mmsi, outcome, reported_at) "
+        "VALUES (%s, %s, %s, %s, '273000000', %s, %s)",
+        (
+            f"results:{day}:{imo}",
+            day,
+            f"p-{day:04d}-churn_rule",
+            imo,
+            outcome,
+            EPOCH + timedelta(days=day + 1),
+        ),
+    )
+
+
+def _seed_fleet(db: psycopg.Connection) -> None:
+    """Five hulls with churn 3, 2, 2, 1, 1 and three past outcomes."""
+    for imo, mmsis in [
+        ("9300001", ["273000011", "273000012", "273000013"]),
+        ("9300002", ["273000021", "273000022"]),
+        ("9300003", ["273000031", "273000032"]),
+        ("9300004", ["273000041"]),
+        ("9300005", ["273000051"]),
+    ]:
+        for mmsi in mmsis:
+            _insert_ais(db, imo, mmsi, -1.5)
+    _insert_result(db, 1, "9300001", "shadow")  # caught: left the fleet
+    _insert_result(db, 0, "9300002", "clean")  # on cooldown until day 7
+    _insert_result(db, 3, "9300003", "clean")  # reported at the end of day 3: not yet known
+
+
+def test_plan_day_plans_only_hulls_eligible_from_past_outcomes(
+    services: Services,
+    db: psycopg.Connection,
+) -> None:
+    _seed_fleet(db)
+
+    result = run_day.plan_day(db, day=3, budget=2, clean_cooldown_days=7)
+
+    assert not result.decision.fell_back
+    assert result.plan_id == "p-0003-churn_rule"
+    assert result.eligible == 3
+    row = db.execute(
+        "SELECT method, status, detail FROM plans WHERE plan_id = %s", (result.plan_id,)
+    ).fetchone()
+    assert row == ("churn_rule", "accepted", None)
+    items = db.execute(
+        "SELECT imo FROM plan_items WHERE plan_id = %s ORDER BY rank", (result.plan_id,)
+    ).fetchall()
+    assert items == [("9300003",), ("9300004",)]
+
+
+def test_plan_day_logs_an_invalid_plan_and_its_fallback(
+    services: Services,
+    db: psycopg.Connection,
+) -> None:
+    _seed_fleet(db)
+
+    # Three eligible hulls cannot fill a plan of K = 5, so the plan is invalid.
+    result = run_day.plan_day(db, day=3, budget=5, clean_cooldown_days=7)
+
+    assert result.decision.fell_back
+    assert result.plan_id == "p-0003-churn_rule-fallback"
+    rows = db.execute("SELECT plan_id, status, detail FROM plans ORDER BY plan_id").fetchall()
+    assert [(plan_id, status) for plan_id, status, _ in rows] == [
+        ("p-0003-churn_rule", "rejected"),
+        ("p-0003-churn_rule-fallback", "fallback"),
+    ]
+    assert rows[0][2]["reasons"] == ["plan has 3 items, expected exactly K = 5"]
+    assert rows[1][2] == {"replaces": "p-0003-churn_rule"}
+
+
+def test_identities_from_stored_ais_reject_two_mmsis_of_one_hull(
+    services: Services,
+    db: psycopg.Connection,
+) -> None:
+    _seed_fleet(db)
+    before = run_day.history_cutoff(3)
+    ledger = load_ledger(db, 3, clean_cooldown_days=7)
+    identities = load_identities(db, before)
+
+    decision = decide_plan(
+        3,
+        ["273000031", "273000032"],
+        ["9300003", "9300004", "9300005"],
+        budget=2,
+        ledger=ledger,
+        identities=identities,
+    )
+
+    assert decision.reasons == (
+        "273000031 and 273000032 are two identities of the same hull 9300003; "
+        "one hull is one plan item (simulation_rules.md 1.5)",
+    )
+    assert decision.hulls == ("9300003", "9300004")

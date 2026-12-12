@@ -163,12 +163,14 @@ def validate_plan(
     return PlanCheck(hulls=tuple(hulls), reasons=tuple(reasons))
 
 
-def fallback_plan(
+def eligible_top_k(
     day: int, ranked: Iterable[str], *, budget: int, ledger: InspectionLedger
 ) -> tuple[str, ...]:
-    """The scorer's top-K over eligible hulls (``ranked`` holds IMOs, best first).
+    """The top-K of a ranking over eligible hulls (``ranked`` holds IMOs, best first).
 
-    Can be shorter than ``budget`` only when fewer eligible hulls are known.
+    This is a ranking baseline's own plan, and the scorer's top-K that
+    replaces an invalid plan. It can be shorter than ``budget`` only when
+    fewer eligible hulls are known.
     """
     plan: list[str] = []
     for imo in ranked:
@@ -216,7 +218,7 @@ def decide_plan(
     check = validate_plan(day, proposed, budget=budget, ledger=ledger, identities=identities)
     if check.valid:
         return PlanDecision(day=day, proposed=tuple(proposed), hulls=check.hulls)
-    fallback = fallback_plan(day, ranked, budget=budget, ledger=ledger)
+    fallback = eligible_top_k(day, ranked, budget=budget, ledger=ledger)
     logger.warning(
         "day %d: invalid plan %s rejected: %s; falling back to the scorer's top-%d %s",
         day,

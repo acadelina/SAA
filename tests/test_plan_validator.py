@@ -16,7 +16,7 @@ import pytest
 from shifting_hulls.plan_validator import (
     InspectionLedger,
     decide_plan,
-    fallback_plan,
+    eligible_top_k,
     identity_map,
     validate_plan,
 )
@@ -141,7 +141,7 @@ def test_fallback_is_the_top_k_of_eligible_hulls_only() -> None:
     ledger = InspectionLedger()
     ledger.record(9, HULLS[0], "clean")
     ledger.record(2, HULLS[2], "shadow")
-    plan = fallback_plan(10, [HULLS[0], HULLS[1], HULLS[1], *HULLS[2:]], budget=3, ledger=ledger)
+    plan = eligible_top_k(10, [HULLS[0], HULLS[1], HULLS[1], *HULLS[2:]], budget=3, ledger=ledger)
     assert plan == (HULLS[1], HULLS[3], HULLS[4])
 
 
