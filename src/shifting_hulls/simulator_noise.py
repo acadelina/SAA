@@ -121,22 +121,63 @@ def draw_gap_count(rng: random.Random, mean: float, dispersion: float) -> int:
     return _poisson(rng, rate)
 
 
+def gap_day_probability(mean: float, dispersion: float) -> float:
+    """Probability that a hull-day has at least one gap under the negative binomial count."""
+    if mean <= 0:
+        return 0.0
+    return 1.0 - (dispersion / (dispersion + mean)) ** dispersion
+
+
+def draw_gap_count_scaled(
+    rng: random.Random, mean: float, dispersion: float, day_multiplier: float
+) -> int:
+    """Gap count for a hull-day whose probability of at least one gap is scaled.
+
+    The probability of at least one gap becomes ``day_multiplier`` times the
+    negative binomial's, capped at 1, as simulation_rules.md 3.1 states the
+    adaptation rule. A day that has gaps keeps the measured count
+    distribution given at least one gap. At a multiplier of 1 this is exactly
+    ``draw_gap_count`` and consumes the same draws.
+    """
+    count = draw_gap_count(rng, mean, dispersion)
+    if day_multiplier == 1.0:
+        return count
+    p_gap = gap_day_probability(mean, dispersion)
+    if p_gap <= 0.0:
+        return 0
+    if day_multiplier < 1.0:
+        return count if count == 0 or rng.random() < day_multiplier else 0
+    if count > 0:
+        return count
+    # A gapless day turns gappy with the probability that lifts the total to
+    # min(1, multiplier * p_gap): p_none * (1 - q) = 1 - target.
+    target = min(1.0, day_multiplier * p_gap)
+    q = 1.0 if p_gap >= 1.0 else 1.0 - (1.0 - target) / (1.0 - p_gap)
+    if rng.random() >= q:
+        return 0
+    while count == 0:
+        count = draw_gap_count(rng, mean, dispersion)
+    return count
+
+
 def draw_gap_windows(
     rng: random.Random,
     mean_per_hull_day: float,
     dispersion: float,
     length_quantiles_minutes: QuantileKnots,
     *,
-    rate_multiplier: float = 1.0,
+    gap_day_multiplier: float = 1.0,
 ) -> list[GapWindow]:
     """Draw one hull-day's gaps as non-overlapping ``(start, end)`` windows, in seconds.
 
-    ``rate_multiplier`` scales the expected number of gaps and leaves their
-    lengths alone. It is 1.0 for every hull today; it is where the
-    adaptation rule's doubling of the gap rate (simulation_rules.md 3.1)
-    applies once adaptation is implemented.
+    ``gap_day_multiplier`` multiplies the hull-day's probability of at least
+    one gap (capped at 1) and leaves the count on a gappy day and the gap
+    lengths as measured (``draw_gap_count_scaled``). It is 1.0 for every hull
+    today; it is where the adaptation rule's doubling of "the daily
+    probability of an AIS-off gap" (simulation_rules.md 3.1,
+    ``ais_off_prob_multiplier``) applies once adaptation is implemented.
     """
-    count = draw_gap_count(rng, mean_per_hull_day * rate_multiplier, dispersion)
+    count = draw_gap_count_scaled(rng, mean_per_hull_day, dispersion, gap_day_multiplier)
     lengths: list[float] = []
     total = 0.0
     for _ in range(count):

@@ -25,6 +25,7 @@ from shifting_hulls.simulator_noise import (
     displace,
     draw_gap_count,
     draw_gap_windows,
+    gap_day_probability,
     in_gap,
     quantile,
     sample_quantiles,
@@ -112,21 +113,45 @@ def test_gaps_that_do_not_fit_in_the_day_are_dropped() -> None:
         assert sum(end - start for start, end in windows) <= SECONDS_PER_DAY
 
 
-def test_rate_multiplier_scales_the_count_not_the_lengths() -> None:
-    base = [draw_gap_windows(random.Random(i), 1.0, 0.5, KNOTS) for i in range(5_000)]
-    doubled = [
-        draw_gap_windows(random.Random(i), 1.0, 0.5, KNOTS, rate_multiplier=2.0)
-        for i in range(5_000)
+def test_gap_day_probability_matches_the_negative_binomial_zero() -> None:
+    # (0.25 / 2.25) ** 0.25 of days have no gap, as in the count test above.
+    assert gap_day_probability(2.0, 0.25) == pytest.approx(1 - (0.25 / 2.25) ** 0.25)
+    assert gap_day_probability(0.0, 0.25) == 0.0
+
+
+def test_unit_gap_day_multiplier_changes_nothing() -> None:
+    plain = [draw_gap_windows(random.Random(i), 2.144, 0.218, KNOTS) for i in range(500)]
+    unit = [
+        draw_gap_windows(random.Random(i), 2.144, 0.218, KNOTS, gap_day_multiplier=1.0)
+        for i in range(500)
     ]
-    base_count = sum(len(w) for w in base)
-    doubled_count = sum(len(w) for w in doubled)
-    assert doubled_count / base_count == pytest.approx(2.0, rel=0.1)
+    assert plain == unit
 
-    def median_minutes(days: list[list[tuple[float, float]]]) -> float:
-        lengths = sorted((end - start) / 60 for windows in days for start, end in windows)
-        return lengths[len(lengths) // 2]
 
-    assert median_minutes(doubled) == pytest.approx(median_minutes(base), rel=0.05)
+@pytest.mark.parametrize("multiplier", [0.5, 2.0, 5.0])
+def test_gap_day_multiplier_scales_the_daily_probability_of_a_gap(multiplier: float) -> None:
+    # The adaptation rule (simulation_rules.md 3.1): the daily probability of
+    # an AIS-off gap is multiplied, capped at 1. With the fitted count model
+    # 40.5% of days have a gap; doubling the mean instead would give 48%.
+    mean, dispersion = 2.144, 0.218
+    days = [
+        draw_gap_windows(random.Random(i), mean, dispersion, KNOTS, gap_day_multiplier=multiplier)
+        for i in range(20_000)
+    ]
+    expected = min(1.0, multiplier * gap_day_probability(mean, dispersion))
+    assert sum(1 for windows in days if windows) / len(days) == pytest.approx(
+        expected, abs=0.01
+    )
+
+    def mean_count_on_gappy_days(day_list: list[list[tuple[float, float]]]) -> float:
+        gappy = [len(windows) for windows in day_list if windows]
+        return sum(gappy) / len(gappy)
+
+    base = [draw_gap_windows(random.Random(i), mean, dispersion, KNOTS) for i in range(20_000)]
+    # A day with gaps looks the same as before: same count distribution.
+    assert mean_count_on_gappy_days(days) == pytest.approx(
+        mean_count_on_gappy_days(base), rel=0.06
+    )
 
 
 def test_in_gap_uses_half_open_windows() -> None:
