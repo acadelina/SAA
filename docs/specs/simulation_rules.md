@@ -238,7 +238,7 @@ All values in this table are **defaults and assumptions**. None is measured.
 | `p_adapt` | 0.20 | One catch in five reaches each surviving hull. High enough to create drift within a run, low enough to leave some hulls catchable |
 | `delay_days` | 2 | Behaviour change and re-registration are not instant. Also separates cause and effect in the logs |
 | `visible_history_multiplier` | 0.30 | The churn rule reads the registry history, so hiding means showing fewer prior identities. The name is a working title; the semantics are what matter |
-| `ais_off_prob_multiplier` | 2.0 | The alternative to a clean history is going dark. Doubling the gap rate moves evidence from churn to gaps, which may help a gap-based scorer. That is a known asymmetry, reported rather than corrected. Clarified with the gap model of Section 5: it multiplies the expected number of gaps per hull-day (`ais_gap_mean_per_hull_day`) and leaves gap lengths and the residual `ais_off_prob` alone |
+| `ais_off_prob_multiplier` | 2.0 | The alternative to a clean history is going dark. Doubling the gap rate moves evidence from churn to gaps, which may help a gap-based scorer. That is a known asymmetry, reported rather than corrected |
 | `persistent` | true | Drift should accumulate over 30 days, not wash out. Simpler to explain and to analyse |
 | `max_adapted_fraction` | 0.80 | Keeps the task solvable and every method comparable |
 
@@ -427,7 +427,8 @@ Set or fit from data:
     as a residual per-message loss, not as the gap model.
   - These are measured on clean traffic and shared by shadow and clean
     hulls; the only group difference in going dark is the adaptation
-    multiplier of Section 3, which is an assumption.
+    multiplier of Section 3.1, an assumption, which multiplies an adapted
+    hull's daily probability of at least one gap (decision D25).
 
 **Warm start (assumption).** Section 1.2 requires day-0 hulls and replacement
 hulls to carry an identity history drawn from the same distribution, but the
