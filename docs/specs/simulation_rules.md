@@ -238,7 +238,7 @@ All values in this table are **defaults and assumptions**. None is measured.
 | `p_adapt` | 0.20 | One catch in five reaches each surviving hull. High enough to create drift within a run, low enough to leave some hulls catchable |
 | `delay_days` | 2 | Behaviour change and re-registration are not instant. Also separates cause and effect in the logs |
 | `visible_history_multiplier` | 0.30 | The churn rule reads the registry history, so hiding means showing fewer prior identities. The name is a working title; the semantics are what matter |
-| `ais_off_prob_multiplier` | 2.0 | The alternative to a clean history is going dark. Doubling the gap rate moves evidence from churn to gaps, which may help a gap-based scorer. That is a known asymmetry, reported rather than corrected |
+| `ais_off_prob_multiplier` | 2.0 | The alternative to a clean history is going dark. Doubling the gap rate moves evidence from churn to gaps, which may help a gap-based scorer. That is a known asymmetry, reported rather than corrected. Clarified with the gap model of Section 5: it multiplies the expected number of gaps per hull-day (`ais_gap_mean_per_hull_day`) and leaves gap lengths and the residual `ais_off_prob` alone |
 | `persistent` | true | Drift should accumulate over 30 days, not wash out. Simpler to explain and to analyse |
 | `max_adapted_fraction` | 0.80 | Keeps the task solvable and every method comparable |
 
@@ -409,9 +409,25 @@ Set or fit from data:
   of consecutive-report transitions, with median length 29.7 minutes, 90th
   percentile 135.6 and 99th percentile 550.3. Implied speeds over 60 knots
   occur in 0.123% of transitions, mostly GPS scatter over one to five
-  seconds. The no-position-fix rate (0.63% of reports) sets `ais_off_prob`
-  and the jump rate sets `position_jump_prob`; the gap rate and gap lengths
-  do not set a parameter yet (issue #14).
+  seconds. `scripts/analysis/fit_ais_noise_model.py` turns these into the
+  simulator's noise parameters (decisions D24 to D26):
+  - **Gaps** are drawn per hull-day in continuous time, independently of
+    `messages_per_hull_per_day`: a negative binomial number of gaps (mean
+    2.144 per hull-day, dispersion 0.218) and a length for each from 14
+    quantile knots of the measured lengths, placed without overlap inside
+    the day. A scheduled message inside a gap is not sent and the hull keeps
+    moving. At 20 messages per hull-day about 43% of gaps hide at least one
+    message; the rest are invisible at that cadence, as a short outage would
+    be to a coarse receiver.
+  - **Position jumps** are displaced reports: 263 jumps over 1 km per 9.32
+    million transitions (`position_jump_prob` 2.82e-5), each moving one
+    report a measured distance in a random direction. GPS scatter under
+    1 km is not modelled.
+  - The no-position-fix rate (0.63% of reports) sets `ais_off_prob`, kept
+    as a residual per-message loss, not as the gap model.
+  - These are measured on clean traffic and shared by shadow and clean
+    hulls; the only group difference in going dark is the adaptation
+    multiplier of Section 3, which is an assumption.
 
 **Warm start (assumption).** Section 1.2 requires day-0 hulls and replacement
 hulls to carry an identity history drawn from the same distribution, but the
