@@ -77,8 +77,9 @@ curl "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com/?list-type=2&prefix=20
 curl -o data/danish_ais/aisdk-<date>.zip "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com/<year>/aisdk-<date>.zip"
 unzip data/danish_ais/aisdk-<date>.zip -d data/danish_ais/
 python -I scripts/analysis/measure_danish_ais_noise.py data/danish_ais/aisdk-<date>.csv --json data/danish_ais/noise-<date>.json
+python -I scripts/analysis/fit_ais_noise_model.py data/danish_ais/noise-<date>.json
 ```
-One day is ~550-600 MB zipped, ~3 GB unzipped, and takes several minutes to process (one single pass over 16-17 million rows). The text summary goes to stdout; `--json` (optional) also writes every number plus the sorted gap lengths and one record per hull-day, for fitting a gap model.
+One day is ~550-600 MB zipped, ~3 GB unzipped, and takes several minutes to process (one single pass over 16-17 million rows). The text summary goes to stdout; `--json` (optional) also writes every number plus the sorted gap lengths, jump distances and one record per hull-day. `fit_ais_noise_model.py` reads that JSON in about a second and prints the simulator's AIS noise parameters (gap count and lengths, displaced-position rate and distances, `ais_off_prob`) ready to paste into `config/simulator.yaml`, followed by checks against the measurement; decisions D24 to D26 explain the model.
 
 ### Local LLM (vLLM)
 
