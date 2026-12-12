@@ -423,3 +423,35 @@ def test_committed_default_config_matches_the_code_defaults() -> None:
 def test_n_shadow_rounds_sensibly(n_hulls: int) -> None:
     config = SimulatorConfig(n_hulls=n_hulls, shadow_fraction=0.05)
     assert 0 <= config.n_shadow <= n_hulls
+
+
+def test_inspection_settings_default_to_the_spec_values() -> None:
+    config = SimulatorConfig()
+    assert config.inspection_budget == 20
+    assert config.caught_shadow_action == "remove_and_replace"
+    assert config.replacement_delay_days == 1
+    assert config.clean_cooldown_days == 7
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"caught_shadow_action": "flag"}, "only supported value is 'remove_and_replace'"),
+        ({"replacement_delay_days": 0}, "replacement_delay_days must be at least 1"),
+        ({"clean_cooldown_days": -1}, "clean_cooldown_days must be at least 0"),
+        ({"inspection_budget": 0}, "inspection_budget must be at least 1"),
+        ({"clean_cooldown_days": 7.5}, "clean_cooldown_days must be an integer"),
+        ({"replacement_delay_days": True}, "replacement_delay_days must be an integer"),
+    ],
+)
+def test_load_config_rejects_unsupported_inspection_settings(
+    tmp_path: Path, override: dict[str, object], message: str
+) -> None:
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(override))
+    with pytest.raises(ValueError, match=message):
+        load_config(path)
+
+
+def test_a_longer_replacement_delay_is_accepted_for_sensitivity_runs() -> None:
+    assert SimulatorConfig(replacement_delay_days=2).replacement_delay_days == 2
