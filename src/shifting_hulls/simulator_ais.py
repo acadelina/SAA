@@ -22,8 +22,10 @@ What is modelled, all from plan Section 2.2 and
   defined", which is what a receiver sees for a vessel that is not reporting
   it, rather than by omitting the field.
 
-Compliance events, inspection feedback and hull adaptation are later
-milestones and are not generated here.
+Compliance events and hull adaptation are later milestones and are not
+generated here. Inspections and catches are ``simulator_world``'s job: a
+caught hull is removed from ``fleet.hulls``, so this module never emits AIS
+for it again.
 """
 
 from __future__ import annotations
