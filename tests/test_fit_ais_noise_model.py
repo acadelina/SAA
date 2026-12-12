@@ -76,6 +76,22 @@ def test_main_prints_the_fitted_parameters(
     assert "share_without_gap_measured: 0.5" in printed
 
 
+def test_json_from_an_older_measurement_is_refused_clearly(
+    measured_json: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = json.loads(measured_json.read_text(encoding="utf-8"))
+    del old["jump_distances_km"]
+    del old["thresholds"]["large_jump_km"]
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(old), encoding="utf-8")
+    with pytest.raises(SystemExit) as exit_info:
+        fitting.main([str(path)])
+    assert exit_info.value.code == 2
+    error = capsys.readouterr().err
+    assert "thresholds.large_jump_km, jump_distances_km" in error
+    assert "measure_danish_ais_noise.py" in error
+
+
 def _negative_binomial(rng: random.Random, mean: float, dispersion: float) -> int:
     rate = rng.gammavariate(dispersion, mean / dispersion)
     count, elapsed = 0, rng.expovariate(1.0)

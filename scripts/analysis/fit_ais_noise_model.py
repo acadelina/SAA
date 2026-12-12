@@ -132,6 +132,34 @@ def knots(sorted_values: list[float]) -> list[list[float]]:
     return result
 
 
+#: Keys of the measurement JSON that the fit reads. The jump fields were
+#: added to measure_danish_ais_noise.py for issue #14, so JSON written by
+#: an earlier version of that script lacks them.
+REQUIRED_KEYS = (
+    "hull_days",
+    "gap_lengths_minutes",
+    "no_fix_rate_per_vessel_row",
+    "thresholds.large_jump_km",
+    "jump_distances_km",
+    "displaced_position_rate_per_transition",
+    "displaced_position_events",
+    "jump_checked_transitions",
+)
+
+
+def missing_keys(measured: dict[str, Any]) -> list[str]:
+    """The REQUIRED_KEYS absent from ``measured``; dots name nested keys."""
+    missing = []
+    for key in REQUIRED_KEYS:
+        node: Any = measured
+        for part in key.split("."):
+            if not isinstance(node, dict) or part not in node:
+                missing.append(key)
+                break
+            node = node[part]
+    return missing
+
+
 def fit(measured: dict[str, Any]) -> dict[str, Any]:
     """Every simulator parameter the noise model takes, plus checks against the data."""
     gaps_per_day = [int(day["gaps"]) for day in measured["hull_days"]]
@@ -180,6 +208,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     with open(args.path, encoding="utf-8") as handle:
         measured = json.load(handle)
+    missing = missing_keys(measured)
+    if missing:
+        parser.error(
+            f"{args.path} lacks {', '.join(missing)}. Re-run the current"
+            " measure_danish_ais_noise.py with --json on the day file; JSON from"
+            " a version before the displaced-position count cannot be fitted."
+        )
     result = fit(measured)
 
     print(f"# Fitted from {measured.get('file', args.path)} by fit_ais_noise_model.py")
