@@ -37,9 +37,9 @@ from shifting_hulls.simulator_ais import EPOCH, make_message
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_fleet import Fleet, Hull
 
-#: Days per year, used only to turn a hull's age in years into a span of time.
 _SECONDS_PER_DAY = 86400
 
+#: Days per year, used only to turn a hull's age in years into a span of time.
 _DAYS_PER_YEAR = 365.25
 
 #: Historic positions are scattered within this many degrees of the hull's

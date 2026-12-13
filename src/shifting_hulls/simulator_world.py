@@ -25,7 +25,10 @@ Implements ``docs/specs/simulation_rules.md`` Section 1 on top of the fleet
 proposed). If only shadow hulls entered mid-run, every newcomer would be a
 shadow hull, and "new in the data" alone would catch about 9 per 20 slots.
 Matched turnover makes newcomers shadow at the fleet's base rate S / N, so
-being new carries no label information.
+being new says no more about the label than being in the fleet does. A
+newcomer's label still shows through its warm-start history, exactly as a
+day-0 hull's does (shadow priors differ from clean ones); that is the signal
+the scorer is meant to find.
 
 **What the running system may see.** Only the AIS messages and the
 :class:`~shifting_hulls.schemas.InspectionResult` objects that ``inspect``
@@ -33,7 +36,9 @@ returns leave this class for the system (Section 1.1: the outcomes are the
 only ground truth it ever sees). Everything else here (``hull``,
 ``day_counts``, ``is_eligible``) is hidden truth, meant for the evaluation
 scripts and tests. The system keeps its own view of eligibility, built only
-from the outcomes, in ``shifting_hulls.plan_validator``.
+from the outcomes and AIS, in ``shifting_hulls.plan_validator``. The AIS is
+not label-free: what it shows (which hulls appear, churn, gaps) is shaped by
+the labels, which is the point of the simulation.
 
 ``inspect`` refuses a plan that breaks the rules instead of falling back:
 the fallback to the scorer's top-K is the system's job, done before a plan
@@ -140,12 +145,12 @@ class SimulatedWorld:
 
         This is hidden state, not something the running system reads. The
         in-process loop (``closed_loop``) uses it as a shortcut for "the hulls
-        seen in AIS on the previous day", which is what the system has; the
-        two differ only for a hull that sent no AIS for a whole day. The set
-        is not label-free in itself: it changes when hulls are caught or
-        retired and when newcomers enter, which is why matched clean turnover
-        exists. Sorted so that the order does not reveal which hulls entered
-        late.
+        seen in AIS lately", which is what the system has. The two differ for
+        a live hull silent through the validator's liveness window and for a
+        retired hull still inside it. The set is not label-free in itself: it
+        changes when hulls are caught or retired and when newcomers enter,
+        which is why matched clean turnover exists. Sorted so that the order
+        does not reveal which hulls entered late.
         """
         return tuple(sorted(self._in_service))
 

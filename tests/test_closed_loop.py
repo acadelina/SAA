@@ -10,7 +10,8 @@ system's own ledger, on the development seeds (Section 6.1: evaluation seeds
 are kept for reported results).
 
 **Tolerance.** One 30-day run of the random picker has a mean with an SD of
-about 0.18 catches per day (measured: 0.177 over these 50 runs, 0.193 over
+about 0.18 catches per day (measured over these 50 runs: 0.153 with matched
+turnover, 0.177 without, 0.191 and 0.211 at a 30-day cooldown; 0.193 over
 the script's 200). The 50 runs here (5 seeds x 10 picker streams) give a
 standard error of about 0.025, and the script's 200 runs about 0.013, so the
 difference between the two has an SE near 0.028. The test allows 0.09,
