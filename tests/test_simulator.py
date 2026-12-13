@@ -491,6 +491,7 @@ def test_inspection_settings_default_to_the_spec_values() -> None:
     assert config.caught_shadow_action == "remove_and_replace"
     assert config.replacement_delay_days == 1
     assert config.clean_cooldown_days == 7
+    assert config.clean_turnover == "matched"
 
 
 @pytest.mark.parametrize(
@@ -502,6 +503,7 @@ def test_inspection_settings_default_to_the_spec_values() -> None:
         ({"inspection_budget": 0}, "inspection_budget must be at least 1"),
         ({"clean_cooldown_days": 7.5}, "clean_cooldown_days must be an integer"),
         ({"replacement_delay_days": True}, "replacement_delay_days must be an integer"),
+        ({"clean_turnover": "all"}, "use one of matched, none"),
     ],
 )
 def test_load_config_rejects_unsupported_inspection_settings(

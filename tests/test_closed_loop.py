@@ -1,11 +1,13 @@
 """The random picker on the simulator reproduces the spec's baseline (Section 1.3).
 
 ``scripts/analysis/check_simulator_design.py`` computes the random baseline
-from a bare model of the rules: 1.12 catches per day at a 7-day cooldown and
-1.43 at 30 days, over 200 runs of 30 days. Here the same picker runs on the
-real simulator, through the validator, with eligibility taken from the
-system's own ledger, on the development seeds (Section 6.1: evaluation
-seeds are kept for reported results).
+from a bare model of the rules over 200 runs of 30 days: 1.12 catches per day
+at a 7-day cooldown with shadow replacement only, and 1.09 with the matched
+clean turnover that is now the default (spec 1.2 as changed on 13 Dec 2026,
+proposed; 1.30 and 1.43 at a 30-day cooldown). Here the same picker runs on
+the real simulator, through the validator, with eligibility taken from the
+system's own ledger, on the development seeds (Section 6.1: evaluation seeds
+are kept for reported results).
 
 **Tolerance.** One 30-day run of the random picker has a mean with an SD of
 about 0.18 catches per day (measured: 0.177 over these 50 runs, 0.193 over
@@ -14,8 +16,13 @@ standard error of about 0.025, and the script's 200 runs about 0.013, so the
 difference between the two has an SE near 0.028. The test allows 0.09,
 a bit over 3 SE: a correct simulator fails it with a probability near 0.1%,
 and a broken rule that moves the baseline by 0.1 or more (no cooldown gives
-about 1.0, a 30-day cooldown 1.43, no replacement much less than 1) is
+about 1.0, a 30-day cooldown 1.30, no replacement much less than 1) is
 caught. Every run is seeded, so the result itself never changes between runs.
+
+The tolerance cannot see a cooldown that is off by a day: 5 and 7 days differ
+by less than 0.1. The exact boundary (eligible again on day d + 7) is
+covered by the unit tests in ``test_simulator_world.py`` and
+``test_plan_validator.py``, not by this comparison.
 """
 
 from __future__ import annotations
@@ -57,19 +64,29 @@ def _random_baseline(config: SimulatorConfig) -> float:
     return statistics.mean(metrics)
 
 
-def _script_baseline(cooldown: int) -> float:
+def _script_baseline(cooldown: int, turnover: bool) -> float:
     runs = 200
     return statistics.mean(
-        statistics.mean(check_simulator_design.random_run(seed, cooldown))
+        statistics.mean(check_simulator_design.random_run(seed, cooldown, turnover))
         for seed in range(runs)
     )
 
 
-@pytest.mark.parametrize(("cooldown", "spec_value"), [(7, 1.12), (30, 1.43)])
-def test_random_picker_reproduces_the_spec_baseline(cooldown: int, spec_value: float) -> None:
-    """Acceptance: about 1.12 catches per day at a 7-day cooldown over 30 days."""
-    measured = _random_baseline(SimulatorConfig(clean_cooldown_days=cooldown))
-    expected = _script_baseline(cooldown)
+@pytest.mark.parametrize(
+    ("cooldown", "turnover", "spec_value"),
+    [(7, "matched", 1.09), (7, "none", 1.12), (30, "matched", 1.30)],
+)
+def test_random_picker_reproduces_the_spec_baseline(
+    cooldown: int, turnover: str, spec_value: float
+) -> None:
+    """Acceptance: the random baseline at a 7-day cooldown over 30 days.
+
+    1.12 in the issue, for shadow replacement only; 1.09 with the matched
+    clean turnover that is now the default.
+    """
+    config = SimulatorConfig(clean_cooldown_days=cooldown, clean_turnover=turnover)
+    measured = _random_baseline(config)
+    expected = _script_baseline(cooldown, turnover == "matched")
 
     assert expected == pytest.approx(spec_value, abs=0.02)
     assert measured == pytest.approx(expected, abs=TOLERANCE)

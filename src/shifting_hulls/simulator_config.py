@@ -102,6 +102,13 @@ class SimulatorConfig:
     # A clean hull inspected on day d is eligible again from day d + this
     # (Section 1.3). 0 means no cooldown.
     clean_cooldown_days: int = 7
+    # Clean turnover (Section 1.2, changed 13 Dec 2026, proposed). With
+    # "matched", each day's catches also retire (N - S) / S clean hulls per
+    # catch, chosen at random, and new clean hulls enter alongside the
+    # shadow replacements, so newcomers are shadow at the fleet's base rate
+    # S / N. "none" brings in shadow replacements only, which makes every
+    # newcomer a shadow hull; keep it for sensitivity runs.
+    clean_turnover: str = "matched"
 
     def __post_init__(self) -> None:
         _check_inspection_settings(self)
@@ -109,6 +116,9 @@ class SimulatorConfig:
 
 #: The only value of ``caught_shadow_action`` the spec allows (Section 1.2).
 SUPPORTED_CAUGHT_SHADOW_ACTIONS: tuple[str, ...] = ("remove_and_replace",)
+
+#: Values of ``clean_turnover``; the first is the default.
+SUPPORTED_CLEAN_TURNOVER: tuple[str, ...] = ("matched", "none")
 
 
 def _require_int(name: str, value: object, minimum: int) -> None:
@@ -126,6 +136,11 @@ def _check_inspection_settings(config: SimulatorConfig) -> None:
             f"caught_shadow_action {config.caught_shadow_action!r} is not supported; "
             f"the only supported value is {SUPPORTED_CAUGHT_SHADOW_ACTIONS[0]!r} "
             "(simulation_rules.md 1.2)"
+        )
+    if config.clean_turnover not in SUPPORTED_CLEAN_TURNOVER:
+        raise ValueError(
+            f"clean_turnover {config.clean_turnover!r} is not supported; "
+            f"use one of {', '.join(SUPPORTED_CLEAN_TURNOVER)}"
         )
     _require_int("inspection_budget", config.inspection_budget, 1)
     _require_int("replacement_delay_days", config.replacement_delay_days, 1)
