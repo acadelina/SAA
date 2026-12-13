@@ -675,16 +675,24 @@ def _insert_result(db: psycopg.Connection, day: int, imo: str, outcome: str) -> 
 
 
 def _seed_fleet(db: psycopg.Connection) -> None:
-    """Five hulls with churn 3, 2, 2, 1, 1 and three past outcomes."""
+    """Five hulls with churn 3, 2, 2, 1, 1 and three past outcomes, plus a silent one.
+
+    Each of the five also sends one message on day 2, so it is still in the
+    fleet when day 3 is planned. Hull 9300006 has the most churn but sent
+    nothing after day -1, like a clean hull retired by the matched turnover.
+    """
     for imo, mmsis in [
         ("9300001", ["273000011", "273000012", "273000013"]),
         ("9300002", ["273000021", "273000022"]),
         ("9300003", ["273000031", "273000032"]),
         ("9300004", ["273000041"]),
         ("9300005", ["273000051"]),
+        ("9300006", ["273000061", "273000062", "273000063", "273000064"]),
     ]:
         for mmsi in mmsis:
             _insert_ais(db, imo, mmsi, -1.5)
+        if imo != "9300006":
+            _insert_ais(db, imo, mmsis[-1], 2.5)
     _insert_result(db, 1, "9300001", "shadow")  # caught: left the fleet
     _insert_result(db, 0, "9300002", "clean")  # on cooldown until day 7
     _insert_result(db, 3, "9300003", "clean")  # reported at the end of day 3: not yet known
@@ -737,7 +745,7 @@ def test_identities_from_stored_ais_reject_two_mmsis_of_one_hull(
 ) -> None:
     _seed_fleet(db)
     before = run_day.history_cutoff(3)
-    ledger = load_ledger(db, 3, clean_cooldown_days=7)
+    ledger = load_ledger(db, 3, clean_cooldown_days=7, before=before)
     identities = load_identities(db, before)
 
     decision = decide_plan(
@@ -754,3 +762,31 @@ def test_identities_from_stored_ais_reject_two_mmsis_of_one_hull(
         "one hull is one plan item (simulation_rules.md 1.5)",
     )
     assert decision.hulls == ("9300003", "9300004")
+
+
+def test_a_hull_silent_since_before_the_last_day_is_treated_as_having_left(
+    services: Services,
+    db: psycopg.Connection,
+) -> None:
+    _seed_fleet(db)
+    before = run_day.history_cutoff(3)
+    ledger = load_ledger(db, 3, clean_cooldown_days=7, before=before)
+
+    decision = decide_plan(
+        3,
+        ["9300006", "273000041"],
+        ["9300006", "9300003", "9300004", "9300005"],
+        budget=2,
+        ledger=ledger,
+        identities=load_identities(db, before),
+    )
+
+    assert decision.reasons == (
+        "hull 9300006 sent no AIS during the day before day 3 and is treated as having "
+        "left the fleet",
+    )
+    assert decision.hulls == ("9300003", "9300004")
+    # The churn rule ranks it first, yet the stored plan skips it.
+    assert run_day.plan_day(db, day=3, budget=2, clean_cooldown_days=7).ranked[0].imo == (
+        "9300006"
+    )

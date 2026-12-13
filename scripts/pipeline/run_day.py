@@ -8,10 +8,12 @@ The churn rule is a crude stand-in for the feature service and risk scorer
 
 Every plan goes through the plan validator (``shifting_hulls.plan_validator``),
 on the path the agent's ``submit_inspection_plan`` will use. Eligibility
-comes only from the system's own past outcomes: a hull with a ``shadow``
-outcome has left the fleet, and a hull with a ``clean`` outcome is on
-cooldown for ``clean_cooldown_days`` (``docs/specs/simulation_rules.md``
-Section 1). An invalid plan is logged and replaced by the churn rule's
+comes only from what the system has seen: a hull with a ``shadow`` outcome
+has left the fleet, a hull with a ``clean`` outcome is on cooldown for
+``clean_cooldown_days`` (``docs/specs/simulation_rules.md`` Section 1), and a
+hull that sent no AIS during the day before the decision is treated as
+having left the fleet (matched clean turnover retires hulls the system never
+inspected). An invalid plan is logged and replaced by the churn rule's
 eligible top-K. Sending the plan to the simulator and publishing the results
 are the daily cycle's job, not this script's.
 
@@ -83,8 +85,8 @@ def plan_day(
 ) -> DayPlan:
     """Rank, validate and store the churn rule's plan for ``day``."""
     before = history_cutoff(day)
-    ledger = load_ledger(conn, day, clean_cooldown_days)
     identities = load_identities(conn, before)
+    ledger = load_ledger(conn, day, clean_cooldown_days, before=before, identities=identities)
     ranked = rank_by_churn(conn, before)
     ranked_imos = [hull.imo for hull in ranked]
 
