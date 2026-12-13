@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import random
+import statistics
 from datetime import datetime, timedelta
 
 import pytest
@@ -354,3 +355,39 @@ def test_end_day_logs_the_daily_counts(caplog: pytest.LogCaptureFixture) -> None
         f"eligible_shadow_hulls={counts.eligible_shadow_hulls} active_shadow_count=50 "
         f"catches=20 clean_retired={counts.clean_retired} inspected_retired=0"
     )
+
+def _publish_order(message: dict[str, object]) -> tuple[str, str]:
+    return str(message["ts"]), str(message["mmsi"])
+
+
+def test_batch_order_does_not_reveal_which_newcomers_are_shadow() -> None:
+    """Batches are published as-is, so their order must not follow the label."""
+    world = SimulatedWorld(1003)
+    rng = random.Random(5)
+    shadow_positions: list[float] = []
+    first_newcomer_shadow = days_with_newcomers = 0
+    for day in range(10):
+        history = world.start_day(day)
+        assert history == sorted(history, key=_publish_order)
+        newcomers = [h for h in world.fleet.hulls if day > 0 and world.entry_day(h.imo) == day]
+        if newcomers:
+            days_with_newcomers += 1
+            first_newcomer_shadow += newcomers[0].is_shadow
+            shadow_mmsis = {
+                mmsi
+                for hull in newcomers
+                if hull.is_shadow
+                for mmsi in (hull.mmsi, hull.secondary_mmsi, *hull.prior_mmsis)
+            }
+            shadow_positions.extend(
+                i / len(history) for i, m in enumerate(history) if m["mmsi"] in shadow_mmsis
+            )
+        world.inspect(day, random_plan(world, day, rng), f"p-{day:04d}")
+        messages = world.generate_ais(day)
+        assert messages == sorted(messages, key=_publish_order)
+        world.end_day(day)
+    # Scheduled shadow first, the first newcomer was always shadow; now it
+    # is shadow about as often as the base rate.
+    assert days_with_newcomers >= 5
+    assert first_newcomer_shadow <= days_with_newcomers // 2
+    assert 0.3 < statistics.mean(shadow_positions) < 0.7

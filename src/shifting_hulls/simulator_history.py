@@ -33,7 +33,7 @@ import random
 from datetime import datetime, timedelta
 
 from shifting_hulls.simrng import derive_rng
-from shifting_hulls.simulator_ais import EPOCH, make_message
+from shifting_hulls.simulator_ais import EPOCH, in_label_free_order, make_message
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_fleet import Fleet, Hull
 
@@ -143,4 +143,4 @@ def generate_history(
     messages: list[dict[str, object]] = []
     for hull in fleet.hulls:
         messages.extend(hull_history(hull, fleet.seed, config))
-    return messages
+    return in_label_free_order(messages)
