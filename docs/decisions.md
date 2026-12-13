@@ -36,22 +36,22 @@ A no-fix reading is a per-message event, the same shape as a scheduled slot prod
 **D10 · 6 Dec 2026 · CI runs the make targets the README gives a developer.**
 `make install`, `make lint`, `make test` and `make test-integration`, rather than a parallel set of CI-only commands. A green check then means the documented path works on a clean machine. **Proposed**, PR #17.
 
-**D11 · 12 Dec 2026 · The simulator's hidden state and the system's view of it are kept apart.**
+**D12 · 12 Dec 2026 · The simulator's hidden state and the system's view of it are kept apart.**
 `SimulatedWorld` (`src/shifting_hulls/simulator_world.py`) holds the labels and applies the catch, replacement and cooldown rules. The running system sees only AIS and the inspection outcomes (spec 1.1), so the validator's eligibility comes from an `InspectionLedger` built from those outcomes alone: a `shadow` outcome means the hull has left the fleet, a `clean` outcome starts the public 7-day cooldown. A test checks that the ledger and the hidden state agree on every hull on every day of a 30-day run. The simulator refuses a plan that breaks the rules instead of falling back, because the fallback is the system's job. Accepted, issue #12.
 
-**D12 · 12 Dec 2026 · One validator path for every plan, in `shifting_hulls.plan_validator`.**
+**D13 · 12 Dec 2026 · One validator path for every plan, in `shifting_hulls.plan_validator`.**
 `decide_plan` checks size, unknown identifiers, caught hulls, cooldown and duplicates, and falls back to the scorer's top-K over eligible hulls. `run_day.py` sends the churn rule's plan through it today, and the agent's `submit_inspection_plan` is meant to call the same function, which is what the plan's Week 4 stub agent needs ("on the same validator path as the real agent"). Plan items may be an IMO or an MMSI. An MMSI is linked to a hull only through stored AIS rows that carry both, so two identities of one hull are caught as a duplicate without any hidden data. Accepted, issue #12.
 
-**D13 · 12 Dec 2026 · Rejected plans and fallbacks are rows in `plans`, not a separate table.**
+**D14 · 12 Dec 2026 · Rejected plans and fallbacks are rows in `plans`, not a separate table.**
 `plans` gains `status` (`accepted`, `rejected`, `fallback`) and a JSON `detail` with the rejected items and the reasons, or the plan a fallback replaces. The executed plan for a day and the fallback rate can then be read from one table, which is what both the intent-to-treat and the valid-plans-only results in plan Section 2.2 need. The columns are added with `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, so an existing database picks them up. Accepted, issue #12.
 
-**D14 · 12 Dec 2026 · The n-th replacement of a seed is the same hull for every method.**
+**D15 · 12 Dec 2026 · The n-th replacement of a seed is the same hull for every method.**
 Replacement draws are keyed on the run seed and the replacement's index, not on the caught hull or the day. Methods catch different hulls, but the hulls that enter in their place are paired across methods, which keeps more of the exogenous draws shared (spec 6.1). Accepted, issue #12; written into spec 1.2 as a clarification.
 
-**D15 · 12 Dec 2026 · Inspection settings are four flat config keys.**
+**D16 · 12 Dec 2026 · Inspection settings are four flat config keys.**
 `inspection_budget`, `caught_shadow_action`, `replacement_delay_days` and `clean_cooldown_days` sit in their own block at the end of `SimulatorConfig` and `config/simulator.yaml`, flat like every other key, rather than under the nested `inspection:` block of the sketch in spec 3.3 (which allows the names to change). `replacement_warm_start`, `shadow_cooldown_days` and `invalid_plan_fallback` from that sketch are not keys, because the spec allows exactly one value for each. Values the spec does not define, such as any other `caught_shadow_action`, are rejected on load. Accepted, issue #12.
 
-**D16 · 12 Dec 2026 · How the random-baseline check is run and what tolerance it uses.**
+**D17 · 12 Dec 2026 · How the random-baseline check is run and what tolerance it uses.**
 The test runs the random picker on the real simulator through the validator, on the 5 development seeds with 10 picker streams each (50 runs of 30 days), and compares with `check_simulator_design.py`'s 200 runs. One run's mean has an SD of about 0.18, so the difference has a standard error near 0.028 and the test allows 0.09 (about 3 SE). Measured: 1.126 against 1.12 at a 7-day cooldown, 1.447 against 1.43 at 30 days. Evaluation seeds are not used, since they are kept for reported results. Accepted, issue #12.
 
 ---
