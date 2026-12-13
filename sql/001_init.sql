@@ -89,6 +89,11 @@ CREATE TABLE IF NOT EXISTS plans (
 -- replaces. Added with ALTER so an existing database picks them up too.
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'accepted';
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS detail JSONB;
+-- Dropped and re-added so a rerun of this file, or a later change to the
+-- list, leaves exactly one constraint.
+ALTER TABLE plans DROP CONSTRAINT IF EXISTS plans_status_check;
+ALTER TABLE plans ADD CONSTRAINT plans_status_check
+    CHECK (status IN ('accepted', 'rejected', 'fallback', 'short'));
 
 CREATE TABLE IF NOT EXISTS plan_items (
     plan_id TEXT NOT NULL REFERENCES plans (plan_id),

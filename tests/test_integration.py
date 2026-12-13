@@ -815,3 +815,54 @@ def test_a_hull_silent_for_the_liveness_window_is_treated_as_having_left(
     assert run_day.plan_day(db, day=3, budget=2, clean_cooldown_days=7).ranked[0].imo == (
         "9300006"
     )
+
+
+#: The plans tables as main shipped them before the validator added status
+#: and detail, to check that sql/001_init.sql upgrades an existing database.
+_PLANS_BEFORE_THE_VALIDATOR = """
+CREATE TABLE plans (
+    plan_id TEXT PRIMARY KEY,
+    day INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    budget INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE plan_items (
+    plan_id TEXT NOT NULL REFERENCES plans (plan_id),
+    rank INTEGER NOT NULL,
+    imo TEXT NOT NULL,
+    score DOUBLE PRECISION,
+    reason TEXT,
+    PRIMARY KEY (plan_id, imo)
+);
+INSERT INTO plans (plan_id, day, method, budget) VALUES ('p-0000-churn_rule', 0, 'churn_rule', 20);
+"""
+
+
+def test_the_schema_upgrades_an_existing_database_and_stays_idempotent(
+    services: Services,
+) -> None:
+    schema = f"upgrade_{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(services.postgres_dsn, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+        try:
+            conn.execute(f"SET search_path TO {schema}")
+            conn.execute(_PLANS_BEFORE_THE_VALIDATOR)
+            for _ in range(2):
+                conn.execute(SCHEMA_FILE.read_text())
+
+            assert conn.execute("SELECT plan_id, status, detail FROM plans").fetchall() == [
+                ("p-0000-churn_rule", "accepted", None)
+            ]
+            assert conn.execute(
+                "SELECT count(*) FROM pg_constraint WHERE conname = 'plans_status_check' "
+                "AND connamespace = %s::regnamespace",
+                (schema,),
+            ).fetchone() == (1,)
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(
+                    "INSERT INTO plans (plan_id, day, method, budget, status) "
+                    "VALUES ('p-0001-x', 1, 'x', 20, 'executed')"
+                )
+        finally:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")
