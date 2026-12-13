@@ -8,6 +8,7 @@ from outcomes, is tested in ``test_plan_validator.py``.
 
 from __future__ import annotations
 
+import logging
 import random
 from datetime import datetime, timedelta
 
@@ -339,3 +340,17 @@ def test_inspect_must_come_before_the_days_ais() -> None:
     world.generate_ais(0)
     with pytest.raises(RuntimeError, match="before generate_ais"):
         world.inspect(0, oracle_plan(world, 0), "p")
+
+
+def test_end_day_logs_the_daily_counts(caplog: pytest.LogCaptureFixture) -> None:
+    """Spec 1.3 and 1.4: the day's diagnostic counts are logged, all of them."""
+    world = SimulatedWorld(1001)
+    with caplog.at_level(logging.INFO, logger="shifting_hulls.simulator_world"):
+        _run_day(world, 0, oracle_plan(world, 0))
+    counts = world.day_counts[0]
+    [record] = [r for r in caplog.records if r.getMessage().startswith("day 0:")]
+    assert record.getMessage() == (
+        f"day 0: eligible_hulls={counts.eligible_hulls} "
+        f"eligible_shadow_hulls={counts.eligible_shadow_hulls} active_shadow_count=50 "
+        f"catches=20 clean_retired={counts.clean_retired} inspected_retired=0"
+    )
