@@ -64,6 +64,40 @@ the code follows these readings.
   of that day. With `replacement_delay_days` above 1 the active fleet is N
   minus the replacements still pending, and returns to N when they enter.
 
+*Changed 13 Dec 2026 (issue #12): Proposed, see `docs/decisions.md` D15.
+Needs explicit team approval; it changes "a clean hull is never removed and
+is never replaced" above.* **Matched clean turnover.** With replacement
+alone, every hull that enters mid-run is shadow. A label-blind picker that
+inspects "hulls not seen before" first scored P = 8.1 to 9.9 on the
+development seeds, against about 1.1 for random, and a scorer could learn
+"new in the data means shadow" with no hidden data reaching training. So,
+with `clean_turnover: matched` (the default):
+
+- On a day with c catches, (N - S) / S clean hulls per catch also leave the
+  fleet (19 at the defaults). The fractional part is carried to the next
+  catch, so the long-run ratio is exact. They are drawn uniformly from the
+  clean hulls in service, from a random stream keyed on the run seed and the
+  day, so two methods with the same catches so far retire the same hulls.
+  Methods with different catch counts retire different hulls; that part of
+  the draw cannot be paired.
+- A retired clean hull leaves at once, like a caught one: its history stays,
+  it sends no AIS from that day on, and it is never replaced under its own
+  IMO. The system is not told; it sees only the silence (Section 1.3).
+- One new clean hull per retired hull enters with the shadow replacements,
+  before the decision on day d + 1, drawn like a day-0 clean hull and
+  warm-started and anchored at entry like a replacement. The n-th clean
+  newcomer of a run depends on the seed and n alone.
+- Every hull, day-0 or newcomer, also sends a few messages under its current
+  MMSI during the day before it enters, so whether a hull is visible before
+  its first decision does not depend on its label.
+
+Newcomers are then shadow at the base rate S / N, N and S stay constant, and
+the only label signal a newcomer carries is the one a day-0 hull carries: its
+warm-start history. `clean_turnover: none` restores the rule above and is for
+sensitivity runs only. Turnover replaces some cooldown-blocked clean hulls by
+eligible ones, so the random baseline drops slightly: 1.09 per day at a
+7-day cooldown, from 1.12 (Section 1.3).
+
 **Why this rule.** A fixed pool of 50 shadow hulls cannot support 600
 inspection slots over 30 days. Unique catches would stop after about 50
 catches, and the metric would collapse in the last two thirds of every run.
@@ -112,8 +146,21 @@ above. A plan is also invalid if it does not name exactly K hulls, or if it
 names an identifier the system cannot link to a hull. The validator works
 from what the running system knows (Section 1.1), not from the hidden table:
 a hull with a `shadow` outcome has left the fleet, and a hull with a `clean`
-outcome is on cooldown. Only catches remove hulls, so this gives the same
-answer as the hidden state; a test checks that every day of a run.
+outcome is on cooldown. A clean hull retired by the matched turnover (Section
+1.2) is never inspected, so the system can tell it left only from AIS: a hull
+that sent no AIS during the 3 days before the decision is treated as having
+left the fleet (Proposed, D12). Three days, not one, because live hulls can
+be silent for a whole day. Within those days a plan may still name a retired
+hull. The validator cannot know, so the plan is valid; the simulator then
+inspects the hull like any clean hull it no longer has at sea: the outcome is
+`clean`, the slot is used, the hull goes on cooldown, and the day's
+`inspected_retired` count records it. A test checks that the system's view
+agrees with the hidden state on every hull it knows, every day of a run.
+
+*Changed 13 Dec 2026 (issue #12): Proposed, see D15.* With matched clean
+turnover the random baseline over 30 days is 1.09 catches per day at a 7-day
+cooldown (1.30 at 30 days) in `check_simulator_design.py`; the 1.12 and 1.43
+above are the figures without turnover.
 
 ### 1.4 When the shadow pool is temporarily small
 
@@ -297,6 +344,7 @@ inspection:
   caught_shadow_action: remove_and_replace
   replacement_delay_days: 1
   replacement_warm_start: true
+  clean_turnover: matched         # proposed 13 Dec 2026, Section 1.2
   clean_cooldown_days: 7          # measured baseline in Section 1.3
   shadow_cooldown_days: 0        # caught hulls leave before they could return
   invalid_plan_fallback: scorer_top_k
