@@ -90,6 +90,10 @@ with `clean_turnover: matched` (the default):
 - Every hull, day-0 or newcomer, also sends a few messages under its current
   MMSI during the day before it enters, so whether a hull is visible before
   its first decision does not depend on its label.
+- Newcomers enter in a seeded random order, and every batch the simulator
+  publishes (warm start, newcomer history, a day's AIS) is sorted by
+  timestamp and MMSI, so the order of messages on the stream says nothing
+  about which newcomers are shadow.
 
 Newcomers are then shadow at the base rate S / N, N and S stay constant, and
 the only label signal a newcomer carries is the one a day-0 hull carries: its
