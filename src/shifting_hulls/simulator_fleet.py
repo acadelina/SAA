@@ -230,25 +230,31 @@ def generate_replacement(
     config: SimulatorConfig,
     used_mmsi: set[str],
     used_imo: set[str],
+    *,
+    is_shadow: bool = True,
 ) -> Hull:
-    """Build the ``index``-th replacement shadow hull of a run (0 for the first).
+    """Build the ``index``-th newcomer of a run of one kind (0 for the first).
 
-    A replacement is a new hull with a new IMO, drawn exactly like a day-0
-    shadow hull: the same identity, type and motion draws (``_new_hull``) and
-    the same warm-start sampler, with the warm start seeded the same way as on
-    day 0 (``simulation_rules.md`` Section 1.2).
+    By default this is a shadow replacement for a caught hull. With
+    ``is_shadow=False`` it is a clean newcomer from the matched clean turnover
+    (``simulator_world``). Either way it is a new hull with a new IMO, drawn
+    exactly like a day-0 hull of the same kind: the same identity, type and
+    motion draws (``_new_hull``) and the same warm-start sampler, seeded the
+    same way as on day 0 (``simulation_rules.md`` Section 1.2).
 
-    The draws depend only on ``(seed, index)``, not on which hull was caught
-    or by which method. So the n-th replacement of a seed is the same hull for
-    every method, which keeps the exogenous draws paired across methods as
-    Section 6.1 asks. ``used_mmsi`` and ``used_imo`` must hold every identifier
-    already issued in the run, retired ones included; the new identifiers are
-    reserved in them.
+    The draws depend only on ``(seed, kind, index)``, not on which hull left
+    or which method was running. So the n-th newcomer of each kind is the same
+    hull for every method, which keeps the exogenous draws paired across
+    methods as Section 6.1 asks. Shadow and clean newcomers use separate
+    streams. ``used_mmsi`` and ``used_imo`` must hold every identifier already
+    issued in the run, retired ones included; the new identifiers are reserved
+    in them.
     """
-    rng = derive_rng(seed, "replacement", index)
-    hull = _new_hull(rng, True, config, used_mmsi, used_imo)
+    stream = "replacement" if is_shadow else "clean-newcomer"
+    rng = derive_rng(seed, stream, index)
+    hull = _new_hull(rng, is_shadow, config, used_mmsi, used_imo)
     history = sample_identity_history(
-        derive_rng(seed, "warm-start", hull.imo), True, config, used_mmsi
+        derive_rng(seed, "warm-start", hull.imo), is_shadow, config, used_mmsi
     )
     hull.age_years = history.age_years
     hull.prior_mmsis = history.prior_mmsis

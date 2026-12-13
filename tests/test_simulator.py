@@ -430,6 +430,31 @@ def test_replacement_warm_start_matches_the_day_zero_shadow_distribution() -> No
     assert max(ages) <= config.warm_start_max_age_years
 
 
+def test_a_clean_newcomer_is_drawn_like_a_day_zero_clean_hull() -> None:
+    config = SimulatorConfig(n_hulls=2000, shadow_fraction=0.5)
+    fleet = generate_fleet(2001, config)
+    day0 = [len(h.prior_mmsis) for h in fleet.hulls if not h.is_shadow]
+
+    used_mmsi, used_imo = _issued_identifiers(config)
+    newcomers = [
+        generate_replacement(2001, index, config, used_mmsi, used_imo, is_shadow=False)
+        for index in range(1000)
+    ]
+    assert not any(h.is_shadow for h in newcomers)
+    later = [len(h.prior_mmsis) for h in newcomers]
+    # About 1.4 prior MMSIs for both, per-hull SD about 1.4: 0.3 is over 4 SE.
+    assert abs(sum(day0) / len(day0) - sum(later) / len(later)) < 0.3
+    tankers = sum(1 for h in newcomers if 80 <= h.ship_type <= 89) / len(newcomers)
+    assert tankers < 0.25
+
+
+def test_clean_and_shadow_newcomers_use_separate_streams() -> None:
+    config = SimulatorConfig(n_hulls=200)
+    shadow = generate_replacement(2001, 0, config, *_issued_identifiers(config))
+    clean = generate_replacement(2001, 0, config, *_issued_identifiers(config), is_shadow=False)
+    assert shadow.imo != clean.imo
+
+
 def test_redis_stream_publisher_satisfies_the_protocol() -> None:
     # xadd is never called here; this only checks RedisStreamPublisher is
     # constructible without a live connection (redis-py connects lazily).
