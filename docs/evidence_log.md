@@ -45,6 +45,8 @@ These come from `scripts/analysis/check_simulator_design.py`, which is in the re
 |---|---|---|---|---|
 | Random picker, 30-day mean, 7-day clean cooldown | 1.12 catches per day | Our Monte Carlo, 200 seeded runs | Uniform pick over eligible hulls, removal plus warm-start replacement | Simulator assumption, not data |
 | Random picker, 30-day mean, 30-day clean cooldown | 1.43 catches per day | Same script | Same, cooldown set to 30 | A 30-day cooldown pushes the eligible shadow share to about 10.8% by day 30, which is why it was dropped |
+| Random picker on the simulator itself, 7-day clean cooldown | 1.126 catches per day (SD 0.177 per run) | `scripts/analysis/measure_random_baseline.py --streams 10`, 50 runs (E7) | 5 development seeds x 10 picker streams, 30 days, through the plan validator; shadow pool 50 at the start of every day | Agrees with the 1.12 above within 0.09 (`tests/test_closed_loop.py`). Development seeds only |
+| Same, 30-day clean cooldown | 1.447 catches per day | Same, with `clean_cooldown_days: 30` | Same | Agrees with the 1.43 above |
 | New MMSIs per shadow hull in 30 days at 0.65 per year | 0.053 per hull, 2.7 across the fleet | Arithmetic on the measured annual rate | 0.65 / 365 * 30, times 50 hulls | Within-run churn is too small to be a feature |
 | Change in that count from the x0.30 adaptation | 1.9 events across the fleet | Arithmetic | 0.70 * 2.67 | Why adaptation acts on visible history, not the future rate |
 | Pass rate of "lower 95% bound at or above +2", true gain +2 | 0.026 | Our simulation, 20,000 draws | Paired t with 10 seeds | The reason the success rule changed |
