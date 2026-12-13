@@ -27,13 +27,15 @@ covered by the unit tests in ``test_simulator_world.py`` and
 
 from __future__ import annotations
 
+import random
 import statistics
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from shifting_hulls.closed_loop import random_method, run_closed_loop
+from shifting_hulls.closed_loop import PlanMethod, random_method, run_closed_loop
 from shifting_hulls.schemas import InspectionOutcome
 from shifting_hulls.simrng import derive_rng
 from shifting_hulls.simulator_config import DEV_SEEDS, SimulatorConfig
@@ -133,3 +135,61 @@ def test_a_plan_naming_a_caught_hull_is_rejected_as_caught() -> None:
     assert caught, "the first 20 eligible hulls of seed 1001 include a shadow hull"
     with pytest.raises(ValueError, match="was caught on day 0 and has left the fleet"):
         run_closed_loop(1001, config, 2, method)
+
+
+def newcomer_method(rng: random.Random, budget: int) -> PlanMethod:
+    """Label-blind: hulls not in service the day before first, the rest at random.
+
+    The reviewer's probe for the newcomer leak. Before matched clean turnover
+    every hull entering mid-run was a shadow replacement, and this picker
+    scored P = 8.1 to 9.9 on the development seeds.
+    """
+    seen: set[str] = set()
+
+    def propose(day: int, eligible: Sequence[str]) -> Sequence[str]:
+        new = [imo for imo in eligible if day > 0 and imo not in seen]
+        seen.update(eligible)
+        rest = sorted(set(eligible) - set(new))
+        fill = rng.sample(rest, budget - min(budget, len(new)))
+        return (new[:budget] + fill)[:budget]
+
+    return propose
+
+
+def test_being_new_in_the_fleet_carries_no_label_signal() -> None:
+    """MUST (newcomer leak): picking newcomers first does no better than random."""
+    config = SimulatorConfig()
+    metrics = [
+        run_closed_loop(
+            seed, config, 30, newcomer_method(random.Random(seed), 20), method_name="new"
+        ).primary_metric
+        for seed in DEV_SEEDS
+    ]
+    assert statistics.mean(metrics) <= _script_baseline(7, turnover=True) + TOLERANCE
+    assert max(metrics) < 1.5, metrics
+
+
+def test_without_turnover_the_newcomer_picker_finds_the_shadow_hulls() -> None:
+    """The probe above can see the leak: with ``clean_turnover: none`` it is back."""
+    config = SimulatorConfig(clean_turnover="none")
+    run = run_closed_loop(
+        1001, config, 30, newcomer_method(random.Random(1001), 20), method_name="new"
+    )
+    assert run.primary_metric > 5
+
+
+def test_a_plan_naming_a_retired_clean_hull_is_rejected_as_having_left() -> None:
+    retired: list[str] = []
+    day_zero: list[str] = []
+
+    def method(day: int, eligible: Sequence[str]) -> Sequence[str]:
+        if day == 0:
+            day_zero.extend(eligible)
+            return eligible[:20]
+        gone = [imo for imo in day_zero[20:] if imo not in eligible]
+        retired.extend(gone)
+        return [gone[-1], *eligible[:19]]
+
+    with pytest.raises(ValueError, match="treated as having left the fleet"):
+        run_closed_loop(1001, SimulatorConfig(), 2, method)
+    assert len(retired) >= 19
