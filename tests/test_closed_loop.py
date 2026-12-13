@@ -100,3 +100,19 @@ def test_an_invalid_plan_from_the_method_is_an_error() -> None:
 
     with pytest.raises(ValueError, match="listed twice"):
         run_closed_loop(1001, SimulatorConfig(), 1, repeats, method_name="broken")
+
+
+def test_a_plan_naming_a_caught_hull_is_rejected_as_caught() -> None:
+    caught: list[str] = []
+
+    def method(day: int, eligible: list[str]) -> list[str]:
+        if day == 0:
+            return eligible[:20]
+        return [caught[0], *eligible[:19]]
+
+    config = SimulatorConfig()
+    first = run_closed_loop(1001, config, 1, method)
+    caught.extend(r.imo for r in first.results if r.outcome is InspectionOutcome.shadow)
+    assert caught, "the first 20 eligible hulls of seed 1001 include a shadow hull"
+    with pytest.raises(ValueError, match="was caught on day 0 and has left the fleet"):
+        run_closed_loop(1001, config, 2, method)

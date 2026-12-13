@@ -76,18 +76,19 @@ def run_closed_loop(
     ledger = InspectionLedger(clean_cooldown_days=config.clean_cooldown_days)
     budget = config.inspection_budget
     results: list[InspectionResult] = []
+    # Every hull the system has seen, caught ones included: a real office
+    # keeps their history, so a plan naming one is rejected as caught, not
+    # as unknown.
+    identities: dict[str, str] = {}
 
     for day in range(days):
         world.start_day(day)
         in_service = world.in_service_imos()
+        identities.update((imo, imo) for imo in in_service)
         eligible = [imo for imo in in_service if ledger.is_eligible(imo, day)]
         proposed = list(method(day, eligible))
         check = validate_plan(
-            day,
-            proposed,
-            budget=budget,
-            ledger=ledger,
-            identities={imo: imo for imo in in_service},
+            day, proposed, budget=budget, ledger=ledger, identities=identities
         )
         if not check.valid:
             raise ValueError(f"day {day}: {method_name} proposed an invalid plan: {check.reasons}")
