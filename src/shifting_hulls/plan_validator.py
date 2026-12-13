@@ -18,9 +18,11 @@ outcome is blocked for the cooldown, which is a public rule. A hull can also
 leave the fleet without being inspected (the matched clean turnover of
 Section 1.2). The system cannot know that from outcomes, only from AIS: a hull
 that sent nothing during the last ``liveness_days`` days before the decision
-is treated as having left. Identities come from the links the system has
-seen itself, an AIS record that carries both an MMSI and an IMO
-(:func:`identity_map`). Nothing here imports the simulator.
+(default :data:`DEFAULT_LIVENESS_DAYS`, 3) is treated as having left. Within
+that window a retired hull can still be planned; the simulator then reports
+it ``clean`` and the slot is used (``docs/decisions.md`` D12). Identities come
+from the links the system has seen itself, an AIS record that carries both
+an MMSI and an IMO (:func:`identity_map`). Nothing here imports the simulator.
 """
 
 from __future__ import annotations
@@ -37,9 +39,15 @@ from shifting_hulls.schemas import InspectionOutcome, InspectionResult
 logger = logging.getLogger(__name__)
 
 #: A hull with no AIS during this many days before a decision is treated as
-#: having left the fleet. One day: every hull in service transmits about 20
-#: times a day, and a hull that leaves sends nothing on the day it leaves.
-DEFAULT_LIVENESS_DAYS = 1
+#: having left the fleet. The window trades two errors. A retired clean hull
+#: stays plan-able for ``window - 1`` days after it leaves (the simulator
+#: then reports it ``clean``, a wasted inspection; see ``simulator_world``).
+#: A live hull that is silent for the whole window is wrongly blocked. With
+#: whole-day silences on about 1.3% of hull-days (the fitted gap model of
+#: issue #14), a 1-day window would block about 13 live hulls a day; three
+#: silent days in a row are rare enough to ignore, while a retired hull is
+#: plan-able for at most 2 days.
+DEFAULT_LIVENESS_DAYS = 3
 
 
 @dataclass

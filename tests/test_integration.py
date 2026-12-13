@@ -765,7 +765,7 @@ def test_identities_from_stored_ais_reject_two_mmsis_of_one_hull(
     assert decision.hulls == ("9300003", "9300004")
 
 
-def test_a_hull_silent_since_before_the_last_day_is_treated_as_having_left(
+def test_a_hull_silent_for_the_liveness_window_is_treated_as_having_left(
     services: Services,
     db: psycopg.Connection,
 ) -> None:
@@ -783,7 +783,7 @@ def test_a_hull_silent_since_before_the_last_day_is_treated_as_having_left(
     )
 
     assert decision.reasons == (
-        "hull 9300006 sent no AIS during the day before day 3 and is treated as having "
+        "hull 9300006 sent no AIS during the 3 days before day 3 and is treated as having "
         "left the fleet",
     )
     assert decision.hulls == ("9300003", "9300004")

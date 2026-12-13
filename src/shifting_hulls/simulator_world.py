@@ -37,7 +37,9 @@ from the outcomes, in ``shifting_hulls.plan_validator``.
 
 ``inspect`` refuses a plan that breaks the rules instead of falling back:
 the fallback to the scorer's top-K is the system's job, done before a plan
-reaches the simulator (Section 1.3).
+reaches the simulator (Section 1.3). The one hull that has left the fleet and
+is still inspected is a retired clean hull the system cannot yet know is
+gone; see ``inspect``.
 """
 
 from __future__ import annotations
@@ -63,9 +65,11 @@ class DayCounts:
 
     Everything except ``catches`` is taken at the start of the day, after
     replacements have entered and before the decision. ``catches`` is c_d,
-    the number of shadow hulls caught that day, and ``clean_retired`` the
-    clean hulls that left with them (matched turnover). These counts use the hidden
-    labels, so they belong to the evaluation, never to the running system.
+    the number of shadow hulls caught that day, ``clean_retired`` the clean
+    hulls that left with them (matched turnover), and ``inspected_retired``
+    the inspections spent on clean hulls that had already left. These counts
+    use the hidden labels, so they belong to the evaluation, never to the
+    running system.
     """
 
     day: int
@@ -75,6 +79,7 @@ class DayCounts:
     eligible_shadow_hulls: int
     catches: int = 0
     clean_retired: int = 0
+    inspected_retired: int = 0
 
 
 class InspectionRefused(ValueError):
@@ -192,7 +197,14 @@ class SimulatedWorld:
         reported at the end of ``day`` (available to the system from day
         ``d + 1``, plan Section 2.2). Raises :class:`InspectionRefused`, and
         changes nothing, if the plan has the wrong size, repeats a hull, or
-        names a hull that is not in service or is on cooldown.
+        names a hull that was caught, was never in service or is on cooldown.
+
+        A clean hull retired by the matched turnover is the exception. The
+        system only learns that it left when its AIS has been silent for the
+        validator's liveness window, so a plan may name it a day or two after
+        it left. It is then inspected like any clean hull: the outcome is
+        ``clean`` (which it is), the slot is used, it goes on cooldown, and it
+        stays out of the fleet. ``DayCounts.inspected_retired`` counts these.
         """
         self._require_open(day, "inspect")
         if self._inspected:
@@ -206,6 +218,7 @@ class SimulatedWorld:
 
         reported_at = EPOCH + timedelta(days=day + 1)
         results: list[InspectionResult] = []
+        inspected_retired = 0
         for imo in imos:
             hull = self._hulls[imo]
             if hull.is_shadow:
@@ -215,6 +228,7 @@ class SimulatedWorld:
             else:
                 outcome = InspectionOutcome.clean
                 self._eligible_from[imo] = day + self.config.clean_cooldown_days
+                inspected_retired += imo in self._left_day
             results.append(
                 InspectionResult(
                     day=day,
@@ -227,7 +241,10 @@ class SimulatedWorld:
             )
         retired = self._retire_clean_hulls(day, len(self._caught_today))
         self._counts[-1] = replace(
-            self._counts[-1], catches=len(self._caught_today), clean_retired=retired
+            self._counts[-1],
+            catches=len(self._caught_today),
+            clean_retired=retired,
+            inspected_retired=inspected_retired,
         )
         return results
 
@@ -259,7 +276,7 @@ class SimulatedWorld:
         counts = self._counts[-1]
         logger.info(
             "day %d: eligible_hulls=%d eligible_shadow_hulls=%d "
-            "active_shadow_count=%d catches=%d clean_retired=%d",
+            "active_shadow_count=%d catches=%d clean_retired=%d inspected_retired=%d",
             counts.day,
             counts.eligible_hulls,
             counts.eligible_shadow_hulls,
@@ -321,7 +338,11 @@ class SimulatedWorld:
             if caught is not None:
                 reasons.append(f"hull {imo} was caught on day {caught} and has left the fleet")
             elif imo in self._left_day:
-                reasons.append(f"hull {imo} left the fleet on day {self._left_day[imo]}")
+                # A retired clean hull: the system can still believe it is
+                # in service, so it may be inspected (see ``inspect``).
+                until = self._eligible_from.get(imo, day)
+                if until > day:
+                    reasons.append(f"hull {imo} is on cooldown until day {until}")
             elif imo not in self._in_service:
                 reasons.append(f"hull {imo} is not in service")
             elif not self.is_eligible(imo, day):

@@ -276,7 +276,7 @@ def test_without_turnover_every_newcomer_is_shadow() -> None:
     assert {c.clean_retired for c in world.day_counts} == {0}
 
 
-def test_a_retired_clean_hull_never_sends_ais_again_and_cannot_be_inspected() -> None:
+def test_a_retired_clean_hull_never_sends_ais_again_and_is_inspected_clean_if_named() -> None:
     config = SimulatorConfig(
         n_hulls=200,
         shadow_fraction=0.1,
@@ -306,8 +306,17 @@ def test_a_retired_clean_hull_never_sends_ais_again_and_cannot_be_inspected() ->
     world.start_day(10)
     imo = next(iter(retired))
     plan = [imo, *[i for i in _eligible(world, 10) if i != imo][: config.inspection_budget - 1]]
-    with pytest.raises(InspectionRefused, match=f"hull {imo} left the fleet on day"):
-        world.inspect(10, plan, "p")
+    results = world.inspect(10, plan, "p")
+    # The system could not know it left: the slot is used, the outcome is clean.
+    assert results[0].imo == imo and results[0].outcome is InspectionOutcome.clean
+    assert world.day_counts[-1].inspected_retired == 1
+    assert imo not in world.in_service_imos()
+    assert imo not in {str(m["imo"]) for m in world.generate_ais(10)}
+    world.end_day(10)
+    world.start_day(11)
+    others = _eligible(world, 11)[: config.inspection_budget - 1]
+    with pytest.raises(InspectionRefused, match=f"hull {imo} is on cooldown until day 17"):
+        world.inspect(11, [imo, *others], "p")
 
 
 def test_two_methods_with_the_same_catch_counts_retire_the_same_clean_hulls() -> None:

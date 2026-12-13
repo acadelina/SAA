@@ -178,18 +178,31 @@ def test_without_turnover_the_newcomer_picker_finds_the_shadow_hulls() -> None:
     assert run.primary_metric > 5
 
 
-def test_a_plan_naming_a_retired_clean_hull_is_rejected_as_having_left() -> None:
-    retired: list[str] = []
+def test_a_retired_clean_hull_is_inspected_clean_until_its_silence_shows() -> None:
+    """D12: within the liveness window the slot is used; after it, the plan is invalid."""
+    gone: list[str] = []
     day_zero: list[str] = []
 
     def method(day: int, eligible: Sequence[str]) -> Sequence[str]:
         if day == 0:
             day_zero.extend(eligible)
             return eligible[:20]
-        gone = [imo for imo in day_zero[20:] if imo not in eligible]
-        retired.extend(gone)
-        return [gone[-1], *eligible[:19]]
+        if day == 1:
+            gone.extend(imo for imo in day_zero[20:] if imo not in eligible)
+            return [gone[0], *eligible[:19]]
+        if day == 3:
+            return [gone[1], *eligible[:19]]
+        return eligible[:20]
 
-    with pytest.raises(ValueError, match="treated as having left the fleet"):
-        run_closed_loop(1001, SimulatorConfig(), 2, method)
-    assert len(retired) >= 19
+    run = run_closed_loop(1001, SimulatorConfig(), 3, method)
+    [result] = [r for r in run.results if r.imo == gone[0]]
+    assert result.day == 1 and result.outcome is InspectionOutcome.clean
+    assert [c.inspected_retired for c in run.day_counts] == [0, 1, 0]
+    assert len(gone) >= 19
+
+    gone.clear()
+    day_zero.clear()
+    with pytest.raises(
+        ValueError, match="sent no AIS during the 3 days before day 3 and is treated as having"
+    ):
+        run_closed_loop(1001, SimulatorConfig(), 4, method)
