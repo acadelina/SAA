@@ -22,6 +22,25 @@ from shifting_hulls.plan_validator import PlanDecision
 ACCEPTED = "accepted"
 REJECTED = "rejected"
 FALLBACK = "fallback"
+#: A fallback that could not be filled to K: logged, never executed.
+SHORT = "short"
+
+
+class ShortPlanError(RuntimeError):
+    """Raised when fewer than K eligible hulls are known, so no plan can run.
+
+    The rejected plan and the short fallback are stored before this is
+    raised, so the log is complete; ``plan_id`` is the short fallback's id.
+    """
+
+    def __init__(self, decision: PlanDecision, budget: int, plan_id: str) -> None:
+        self.decision = decision
+        self.budget = budget
+        self.plan_id = plan_id
+        super().__init__(
+            f"day {decision.day}: only {len(decision.hulls)} eligible hulls are known, "
+            f"fewer than K = {budget}, so no plan can be executed (logged as {plan_id})"
+        )
 
 
 def plan_id_for(day: int, method: str) -> str:
@@ -95,29 +114,37 @@ def write_decision(
     stored under ``method`` with status ``rejected``, no items, and its
     proposed items and the validator's reasons in ``detail``; the fallback is
     stored under its own plan id with status ``fallback`` and the id of the
-    plan it replaces. ``scores`` gives each hull's score under the ranking
-    the items came from.
+    plan it replaces. A fallback with fewer than ``budget`` hulls is stored
+    with status ``short`` instead and :class:`ShortPlanError` is raised: the
+    simulator only inspects exactly K hulls, so there is no executed plan
+    that day. ``scores`` gives each hull's score under the ranking the items
+    came from.
     """
     items = [RankedHull(imo=imo, score=scores.get(imo, 0.0)) for imo in decision.hulls]
     if not decision.fell_back:
         return write_plan(conn, decision.day, method, budget, items)
 
-    rejected_id = write_plan(
-        conn,
-        decision.day,
-        method,
-        budget,
-        [],
-        status=REJECTED,
-        detail={"proposed": list(decision.proposed), "reasons": list(decision.reasons)},
-    )
-    return write_plan(
-        conn,
-        decision.day,
-        fallback_method,
-        budget,
-        items,
-        status=FALLBACK,
-        detail={"replaces": rejected_id},
-        plan_id=f"{rejected_id}-fallback",
-    )
+    short = len(decision.hulls) < budget
+    with conn.transaction():
+        rejected_id = write_plan(
+            conn,
+            decision.day,
+            method,
+            budget,
+            [],
+            status=REJECTED,
+            detail={"proposed": list(decision.proposed), "reasons": list(decision.reasons)},
+        )
+        fallback_id = write_plan(
+            conn,
+            decision.day,
+            fallback_method,
+            budget,
+            items,
+            status=SHORT if short else FALLBACK,
+            detail={"replaces": rejected_id},
+            plan_id=f"{rejected_id}-fallback",
+        )
+    if short:
+        raise ShortPlanError(decision, budget, fallback_id)
+    return fallback_id

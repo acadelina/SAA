@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS plans (
 -- Every plan passes the plan validator (shifting_hulls.plan_validator).
 -- status is 'accepted' for a valid plan that was executed, 'rejected' for an
 -- invalid plan that was not, and 'fallback' for the scorer's top-K executed
--- in its place (docs/specs/simulation_rules.md 1.3). detail holds a rejected
+-- in its place (docs/specs/simulation_rules.md 1.3), or 'short' for a fallback
+-- that could not be filled to K and was not executed. detail holds a rejected
 -- plan's items and the validator's reasons, or the plan id a fallback
 -- replaces. Added with ALTER so an existing database picks them up too.
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'accepted';

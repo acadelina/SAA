@@ -52,7 +52,7 @@ from shifting_hulls.plan_validator import (
     load_identities,
     load_ledger,
 )
-from shifting_hulls.plans import write_decision
+from shifting_hulls.plans import ShortPlanError, write_decision
 from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.simulator_config import load_config
 
@@ -83,7 +83,11 @@ class DayPlan:
 def plan_day(
     conn: psycopg.Connection, day: int, budget: int, clean_cooldown_days: int
 ) -> DayPlan:
-    """Rank, validate and store the churn rule's plan for ``day``."""
+    """Rank, validate and store the churn rule's plan for ``day``.
+
+    Raises ``ShortPlanError`` after logging, when fewer than ``budget``
+    eligible hulls are known and no plan can be executed.
+    """
     before = history_cutoff(day)
     identities = load_identities(conn, before)
     ledger = load_ledger(conn, day, clean_cooldown_days, before=before, identities=identities)
@@ -130,7 +134,13 @@ def main() -> None:
     budget = args.budget if args.budget is not None else config.inspection_budget
 
     with psycopg.connect(args.database_url, autocommit=True) as conn:
-        result = plan_day(conn, args.day, budget, config.clean_cooldown_days)
+        try:
+            result = plan_day(conn, args.day, budget, config.clean_cooldown_days)
+        except ShortPlanError as error:
+            print(f"{error}; the rejected plan was:")
+            for reason in error.decision.reasons:
+                print(f"  - {reason}")
+            raise SystemExit(1) from error
 
     decision = result.decision
     print(

@@ -20,7 +20,7 @@ import pytest
 
 from shifting_hulls.baselines import RankedHull
 from shifting_hulls.plan_validator import PlanDecision
-from shifting_hulls.plans import write_decision, write_plan
+from shifting_hulls.plans import ShortPlanError, write_decision, write_plan
 from shifting_hulls.simulator_ais import EPOCH
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "pipeline"))
@@ -138,6 +138,21 @@ def test_a_rejected_decision_logs_the_invalid_plan_and_the_fallback() -> None:
     items = _item_rows(conn)
     assert {r[0] for r in items} == {"p-0005-agent-fallback"}
     assert [r[2] for r in items] == ["9300003", "9300004"]
+
+
+def test_a_short_fallback_is_logged_but_never_stored_as_executed() -> None:
+    conn = FakeConnection()
+    decision = PlanDecision(
+        day=5, proposed=("9300001",), hulls=("9300003",), reasons=("plan has 1 items",)
+    )
+
+    with pytest.raises(ShortPlanError, match="only 1 eligible hulls are known, fewer than K = 2"):
+        write_decision(
+            conn, decision, method="agent", fallback_method="churn_rule", budget=2, scores={}
+        )
+
+    statuses = [row[4] for row in _plan_rows(conn)]
+    assert statuses == ["rejected", "short"]
 
 
 def test_a_plan_uses_everything_before_its_own_day() -> None:

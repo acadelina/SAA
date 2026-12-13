@@ -32,7 +32,7 @@ from shifting_hulls.consumer import RedisStreamSource, process_message, run_cons
 from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
 from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
-from shifting_hulls.plans import write_plan
+from shifting_hulls.plans import ShortPlanError, write_plan
 from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.stores import PostgresStore
 from tests.test_schemas import ais_payload, compliance_payload
@@ -719,21 +719,22 @@ def test_plan_day_plans_only_hulls_eligible_from_past_outcomes(
     assert items == [("9300003",), ("9300004",)]
 
 
-def test_plan_day_logs_an_invalid_plan_and_its_fallback(
+def test_plan_day_logs_a_short_fallback_and_executes_nothing(
     services: Services,
     db: psycopg.Connection,
 ) -> None:
     _seed_fleet(db)
 
-    # Three eligible hulls cannot fill a plan of K = 5, so the plan is invalid.
-    result = run_day.plan_day(db, day=3, budget=5, clean_cooldown_days=7)
+    # Three eligible hulls cannot fill a plan of K = 5, so the plan is invalid
+    # and the fallback is short: logged, but no plan is executed that day.
+    with pytest.raises(ShortPlanError) as raised:
+        run_day.plan_day(db, day=3, budget=5, clean_cooldown_days=7)
 
-    assert result.decision.fell_back
-    assert result.plan_id == "p-0003-churn_rule-fallback"
+    assert raised.value.plan_id == "p-0003-churn_rule-fallback"
     rows = db.execute("SELECT plan_id, status, detail FROM plans ORDER BY plan_id").fetchall()
     assert [(plan_id, status) for plan_id, status, _ in rows] == [
         ("p-0003-churn_rule", "rejected"),
-        ("p-0003-churn_rule-fallback", "fallback"),
+        ("p-0003-churn_rule-fallback", "short"),
     ]
     assert rows[0][2]["reasons"] == ["plan has 3 items, expected exactly K = 5"]
     assert rows[1][2] == {"replaces": "p-0003-churn_rule"}
