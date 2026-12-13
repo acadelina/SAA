@@ -32,7 +32,7 @@ from shifting_hulls.consumer import RedisStreamSource, process_message, run_cons
 from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
 from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
-from shifting_hulls.plans import ShortPlanError, write_plan
+from shifting_hulls.plans import PlanConflict, ShortPlanError, write_plan
 from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.stores import PostgresStore
 from tests.test_schemas import ais_payload, compliance_payload
@@ -648,6 +648,30 @@ def test_write_plan_is_idempotent_and_respects_the_budget(
     write_plan(db, day=3, method="churn_rule", budget=2, ranked=ranked)
     assert db.execute("SELECT count(*) FROM plans").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM plan_items").fetchone()[0] == 2
+
+    # A rerun after the inputs changed fails loudly and leaves the plan alone.
+    with pytest.raises(PlanConflict, match="p-0003-churn_rule is already stored"):
+        write_plan(db, day=3, method="churn_rule", budget=2, ranked=ranked[1:])
+    assert db.execute(
+        "SELECT imo FROM plan_items WHERE plan_id = %s ORDER BY rank", (plan_id,)
+    ).fetchall() == [(ranked[0].imo,), (ranked[1].imo,)]
+
+
+def test_rerunning_a_day_after_its_inputs_changed_fails_loudly(
+    services: Services,
+    db: psycopg.Connection,
+) -> None:
+    """An accepted day must never also get a rejected plan and a fallback."""
+    _seed_fleet(db)
+    first = run_day.plan_day(db, day=3, budget=2, clean_cooldown_days=7)
+    assert run_day.plan_day(db, day=3, budget=2, clean_cooldown_days=7) == first
+
+    _insert_result(db, 2, "9300003", "clean")
+    with pytest.raises(PlanConflict):
+        run_day.plan_day(db, day=3, budget=2, clean_cooldown_days=7)
+    assert db.execute("SELECT plan_id, status FROM plans").fetchall() == [
+        ("p-0003-churn_rule", "accepted")
+    ]
 
 
 def _insert_ais(db: psycopg.Connection, imo: str | None, mmsi: str, day: float) -> None:

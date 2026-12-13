@@ -29,13 +29,22 @@ import run_day  # noqa: E402
 
 
 @dataclass
+class FakeCursor:
+    row: tuple[object, ...] | None
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self.row
+
+
+@dataclass
 class FakeConnection:
-    """Records every statement instead of talking to Postgres."""
+    """Records every statement instead of talking to Postgres; every insert is new."""
 
     calls: list[tuple[str, tuple[object, ...]]] = field(default_factory=list)
 
-    def execute(self, sql: str, params: tuple[object, ...] = ()) -> None:
+    def execute(self, sql: str, params: tuple[object, ...] = ()) -> FakeCursor:
         self.calls.append((sql, tuple(params)))
+        return FakeCursor(tuple(params[:1]) if "RETURNING" in sql else None)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
