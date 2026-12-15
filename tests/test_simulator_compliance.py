@@ -85,15 +85,39 @@ def test_every_event_validates_as_a_compliance_stream_message() -> None:
 
 
 def test_compliance_events_never_precede_the_hull() -> None:
-    """Acceptance: no event about a hull happens or is published before it enters."""
+    """Acceptance: no event about a hull happens or is published before it enters.
+
+    Covers every kind of entrant: shadow replacements and the clean newcomers
+    of matched turnover.
+    """
     world, stream, released, _ = _run(SMALL, 10)
     late = [e for e in _all(released) if world.entry_day(stream.subject(e.event_id)) > 0]
-    assert late, "the run should include events about replacement hulls"
+    kinds = {world.hull(stream.subject(e.event_id)).is_shadow for e in late}
+    assert kinds == {True, False}, "the run should include events about both kinds of newcomer"
     for day, batch in released.items():
         for event in batch:
             entry = world.entry_day(stream.subject(event.event_id))
             assert event.event_time >= EPOCH + timedelta(days=entry)
             assert day >= entry
+
+
+def test_no_event_happens_after_a_hull_leaves() -> None:
+    """A retired clean hull draws no event from its retirement day on, a caught
+    hull none after its catch day (it is at sea until the end of that day).
+    Events that happened earlier may still be published late."""
+    world, stream, released, _ = _run(SMALL, 12)
+    events = _all(released) + list(stream.queued)
+    left = {"caught": 0, "retired": 0}
+    for event in events:
+        imo = stream.subject(event.event_id)
+        gone = world.left_day(imo)
+        if gone is None:
+            continue
+        caught = world.caught_day(imo) is not None
+        left["caught" if caught else "retired"] += 1
+        end = EPOCH + timedelta(days=gone + 1 if caught else gone)
+        assert event.event_time < end
+    assert left["caught"] and left["retired"], left
 
 
 def test_an_event_is_released_on_the_day_it_is_published() -> None:
