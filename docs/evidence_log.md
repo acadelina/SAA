@@ -62,7 +62,7 @@ These come from `scripts/analysis/check_simulator_design.py`, which is in the re
 
 ## Compliance stream rates (assumptions, and our own measurement on the simulator)
 
-No compliance rate has been measured in this project: the pilot and the backtest used OpenSanctions for labels and listing dates, not for event rates, so every rate of stream B is an assumption. The first table lists them; the second measures what the stream then reveals about the label (E8). Values are in `config/simulator.yaml`; reasons in decisions D18 to D21.
+No compliance rate has been measured in this project: the pilot and the backtest used OpenSanctions for labels and listing dates, not for event rates, so every rate of stream B is an assumption. The first table lists them; the second measures what the stream then reveals about the label (E8). Values are in `config/simulator.yaml`; reasons in decisions D18 to D21. The measurements were re-run with matched clean turnover (the default from #12), so clean newcomers and their entry hand-overs are included.
 
 | Claim | Value | Source | How it was measured | Caveat |
 |---|---|---|---|---|
@@ -72,11 +72,14 @@ No compliance rate has been measured in this project: the pilot and the backtest
 | Identifiers an event reports | IMO 70%, MMSI 50%, name 80%; the IMO when neither number would be reported | Assumption, ours | Not measured | Plan 2.2: "often incomplete" |
 | Hulls with a generic registry remark | 5% of all hulls | Assumption, fixed in `simulation_rules.md` 4.2 | Not measured | Label-independent by construction |
 | Signal strengths s_text = s_couple | 0, 0.25, 0.5, 1; default 0.5 | Assumption, `simulation_rules.md` 4.3 | Not measured | The headline result is a curve over these values |
-| Events per hull-day at s = 0 | 0.049 shadow, 0.050 clean | `scripts/analysis/measure_compliance_stream.py` (E8) | 5 development seeds, 30 days, random picker | The spec's s = 0 check; also a unit test |
-| Identity changes with a matching event at s = 0 | 2.2% shadow (408 changes), 1.7% clean (3,255) | Same | Same IMO or MMSI, published within 1 day | Chance matches from the base rate |
-| Identity changes with a matching event at s = 0.5 and 1 | 50.7% and 100% shadow; 1.7% clean | Same | Same | Most shadow changes are warm-start hand-overs at day 0 or entry (D19) |
-| Events per hull-day at s = 1 | 0.103 shadow, 0.050 clean | Same | Same | Coupled events are extra, so counts differ at s > 0 (D19) |
-| Hulls with events whose remark names a real prior MMSI | 0 at s = 0; shadow 0.222, 0.408, 0.955 at s = 0.25, 0.5, 1; clean 0 | Same | Remark checked against the hull's prior MMSIs | Shadow hulls with no prior MMSI cannot carry a checkable hint (D20) |
+| Events per hull-day at s = 0 | 0.049 shadow, 0.050 clean | `scripts/analysis/measure_compliance_stream.py` (E8) | 5 development seeds, 30 days, random picker, matched clean turnover | The spec's s = 0 check; also a unit test |
+| Identity changes with a matching event at s = 0 | 2.4% shadow (373 changes), 1.8% clean (5,127) | Same | Same IMO or MMSI, published within 1 day | Chance matches from the base rate. Clean changes include the clean newcomers' entry hand-overs |
+| Identity changes with a matching event at s = 0.5 and 1 | 53.4% and 100% shadow; 1.8% clean | Same | Same | Most shadow changes are warm-start hand-overs at day 0 or entry (D19) |
+| Events per hull-day at s = 0.5 and 1 | Shadow 0.074 and 0.098, clean 0.050 | Same | Same | Coupled events are extra, so counts differ at s > 0 (D19) |
+| Hulls with events whose remark names a real prior MMSI | 0 at s = 0; shadow 0.237, 0.420, 0.958 at s = 0.25, 0.5, 1; clean 0 | Same | Remark checked against the hull's prior MMSIs | Shadow hulls with no prior MMSI cannot carry a checkable hint (D20) |
+| Catches per day of label-blind compliance probes, s = 0 | Random 1.02; first event most recent 1.11; most events 0.67; newcomer with an event on arrival 1.05 | `tests/test_compliance_leak.py` (run as a script for the values) | 5 development seeds, 30 days, K = 20, probes read only the published streams, 2 AIS messages per hull-day | No label through event timing, counts or newcomer status. "Most events" falls below random because hulls longest in the fleet are the clean survivors |
+| Same probes at s = 0.5 | 1.79, 1.81 and 1.50 | Same | Same | The lift is the coupling channel: extra events for shadow hulls, entry hand-overs included. Any scorer that counts events can find it, not only one that matches events to identity changes |
+| Arrival probe on a stream that wrongly records an event when a shadow replacement enters, s = 0 | 5.55 | Same | Same | Shows the probe would see a compliance newcomer leak |
 
 ## Time split backtest of the churn signal (real data, our own measurement)
 
