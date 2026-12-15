@@ -415,26 +415,32 @@ independent of identity changes for both groups. At s = 1 both channels are
 strong. Any intermediate value is linear in the probability that a shadow hull
 carries the tell.
 
-*Clarification (Dec 2026, issue #13).* The text above left four points open;
+*Clarification (Dec 2026, issue #13).* The text above left some points open;
 the code (`simulator_compliance`) follows these readings.
 
 - The 5% per hull-day is the rate of every compliance event, of every type,
   for both groups: about 50 events a day at N = 1000. Listings are drawn the
   same way, so at s = 0 the compliance stream carries no label information.
-- An identity change is a hand-over to a new primary MMSI that AIS shows:
-  MMSI churn during the run, and the hand-over that ends the warm-start
-  history, at day 0 for the day-0 fleet and on the entry day for a
-  newcomer, shadow replacement or clean newcomer alike (Section 1.2). Names
-  and flags do not change in the simulator yet.
+- An identity change is a hand-over to a new primary MMSI that AIS shows
+  during the run: MMSI churn, and a newcomer's hand-over on its entry day,
+  shadow replacement or clean newcomer alike (Section 1.2). The hand-over at
+  day 0 that ends every day-0 hull's warm-start history is not one: it marks
+  where the data starts, not a change at that moment, and coupling it would
+  put an event on day 0 for nearly every shadow hull. Names and flags do not
+  change in the simulator yet.
 - A hull draws compliance events only while it is in the fleet: none before
   it enters, none from the day a retired clean hull leaves, none after a
   caught hull's catch day. An event that happened earlier may still be
   published after the hull has left.
-- The matching event for a shadow identity change is an extra event on top
-  of the base rate, drawn like a base event (same type mix and identifier
-  rules) and published within 1 day of the change. Label-blind event counts
-  are therefore equal at s = 0 only; at s = 1 shadow hulls have about twice
-  the events per hull-day of clean hulls.
+- The matching event is one of the hull's events at the 5% per hull-day
+  rate, not an extra one. With probability s_couple a shadow identity change
+  gets an event, drawn like any other (same type mix and identifier rules)
+  and published within 1 day of the change, and the hull's chance of an
+  event on each of the W = 20 days from the change (1 / 5%) is lowered by
+  s_couple / W. Expected events per hull-day therefore stay at 5% for both
+  groups at every s: the coupling changes when a shadow hull's events
+  happen, not how many. A hull that leaves, or a run that ends, within W
+  days of a change keeps the matching event without the full reduction.
 - A hull's registry remark is carried in the note of every compliance event
   about it, so the system learns it with the hull's first event. A true hint
   names one of the hull's real prior MMSIs; a shadow hull with no prior MMSI
