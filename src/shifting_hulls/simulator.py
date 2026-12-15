@@ -14,9 +14,9 @@ done-when in the Milestone 2 plan): run this, then run the consumer
 (``python -m shifting_hulls.consumer``), and simulated AIS rows land in
 ``clean_ais``. This command runs the fleet without inspections. The rules
 that react to a plan (catches, replacement, cooldown) are in
-``simulator_world``; publishing their outcomes on the inspection-result
-stream, the compliance stream and the daily decision loop are later
-milestones.
+``simulator_world``, and the daily loop that publishes all three streams,
+inspection results and compliance events included, is
+``simulator_loop.run_streams`` (run it with ``scripts/pipeline/run_loop.py``).
 """
 
 from __future__ import annotations
