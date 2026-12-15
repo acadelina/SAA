@@ -1,24 +1,36 @@
-"""The simulator's hidden world: inspections, catches, replacement and cooldown.
+"""The simulator's hidden world: inspections, catches, replacement, turnover and cooldown.
 
 Implements ``docs/specs/simulation_rules.md`` Section 1 on top of the fleet
 (``simulator_fleet``), warm-start history (``simulator_history``) and AIS
 (``simulator_ais``) generators. One simulated day ``d`` runs in this order:
 
-1. ``start_day(d)``: replacement hulls due by day ``d`` enter the fleet.
-   Their warm-start history is returned, dated before the start of day ``d``,
-   so it can be published before the decision (Section 1.2). The day's
+1. ``start_day(d)``: newcomers due by day ``d`` enter the fleet. Their
+   warm-start history is returned, dated before the start of day ``d``, so
+   it can be published before the decision (Section 1.2). The day's
    start-of-day counts are recorded.
 2. The running system decides on a plan from what it has seen so far.
 3. ``inspect(d, imos, plan_id)``: exactly K hulls are inspected and one
    outcome per hull, ``shadow`` or ``clean``, is returned (Section 1.1). A
-   clean hull goes on cooldown (Section 1.3). A shadow hull is caught.
+   clean hull goes on cooldown (Section 1.3). A shadow hull is caught. With
+   ``clean_turnover: matched``, (N - S) / S clean hulls per catch, chosen at
+   random, leave the fleet at once and send no AIS that day.
 4. ``generate_ais(d)``: the day's AIS for every hull in service, including
    hulls caught today, which are still at sea until the end of the day.
    ``identity_changes(d)`` then lists the day's MMSI hand-overs, which the
    compliance stream (``simulator_compliance``) couples its events to.
-5. ``end_day(d)``: caught hulls leave the fleet for good, and one replacement
-   per catch is scheduled to enter before the decision on day
+5. ``end_day(d)``: caught hulls leave the fleet for good. One shadow
+   replacement per catch, and one new clean hull per clean hull that left,
+   are scheduled to enter before the decision on day
    ``d + replacement_delay_days``.
+
+**Why clean hulls turn over too** (Section 1.2 as changed on 13 Dec 2026,
+proposed). If only shadow hulls entered mid-run, every newcomer would be a
+shadow hull, and "new in the data" alone would catch about 9 per 20 slots.
+Matched turnover makes newcomers shadow at the fleet's base rate S / N, so
+being new says no more about the label than being in the fleet does. A
+newcomer's label still shows through its warm-start history, exactly as a
+day-0 hull's does (shadow priors differ from clean ones); that is the signal
+the scorer is meant to find.
 
 **What the running system may see.** Only the AIS messages and the
 :class:`~shifting_hulls.schemas.InspectionResult` objects that ``inspect``
@@ -26,11 +38,15 @@ returns leave this class for the system (Section 1.1: the outcomes are the
 only ground truth it ever sees). Everything else here (``hull``,
 ``day_counts``, ``is_eligible``) is hidden truth, meant for the evaluation
 scripts and tests. The system keeps its own view of eligibility, built only
-from the outcomes, in ``shifting_hulls.plan_validator``.
+from the outcomes and AIS, in ``shifting_hulls.plan_validator``. The AIS is
+not label-free: what it shows (which hulls appear, churn, gaps) is shaped by
+the labels, which is the point of the simulation.
 
 ``inspect`` refuses a plan that breaks the rules instead of falling back:
 the fallback to the scorer's top-K is the system's job, done before a plan
-reaches the simulator (Section 1.3).
+reaches the simulator (Section 1.3). The one hull that has left the fleet and
+is still inspected is a retired clean hull the system cannot yet know is
+gone; see ``inspect``.
 """
 
 from __future__ import annotations
@@ -41,6 +57,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from shifting_hulls.schemas import InspectionOutcome, InspectionResult
+from shifting_hulls.simrng import derive_rng
 from shifting_hulls.simulator_ais import EPOCH, generate_day
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_fleet import Hull, generate_fleet, generate_replacement
@@ -55,8 +72,11 @@ class DayCounts:
 
     Everything except ``catches`` is taken at the start of the day, after
     replacements have entered and before the decision. ``catches`` is c_d,
-    the number of shadow hulls caught that day. These counts use the hidden
-    labels, so they belong to the evaluation, never to the running system.
+    the number of shadow hulls caught that day, ``clean_retired`` the clean
+    hulls that left with them (matched turnover), and ``inspected_retired``
+    the inspections spent on clean hulls that had already left. These counts
+    use the hidden labels, so they belong to the evaluation, never to the
+    running system.
     """
 
     day: int
@@ -65,6 +85,8 @@ class DayCounts:
     eligible_hulls: int
     eligible_shadow_hulls: int
     catches: int = 0
+    clean_retired: int = 0
+    inspected_retired: int = 0
 
 
 @dataclass(frozen=True)
@@ -116,9 +138,18 @@ class SimulatedWorld:
         self._caught_day: dict[str, int] = {}
         self._eligible_from: dict[str, int] = {}
         self._pending: list[tuple[int, Hull]] = []
-        self._retired_mmsis: set[str] = set()
+        #: Every identifier issued in this run, so newcomers never reuse one.
+        self._used_imo: set[str] = set(self._hulls)
+        self._used_mmsi: set[str] = set()
+        for hull in self.fleet.hulls:
+            self._reserve_mmsis(hull)
         self._replacements = 0
+        self._clean_newcomers = 0
+        self._turnover_carry = 0
+        self._left_day: dict[str, int] = {}
         self._caught_today: list[str] = []
+        self._retired_today = 0
+        self._ais_generated = False
         self._open_day: int | None = None
         self._inspected = False
         self._next_day = 0
@@ -138,9 +169,14 @@ class SimulatedWorld:
     def in_service_imos(self) -> tuple[str, ...]:
         """IMOs of the hulls in service right now, sorted.
 
-        Carries no label. A real office sees the same set of vessels in AIS
-        and port-call data. Sorted so that the order does not reveal which
-        hulls entered late.
+        This is hidden state, not something the running system reads. The
+        in-process loop (``closed_loop``) uses it as a shortcut for "the hulls
+        seen in AIS lately", which is what the system has. The two differ for
+        a live hull silent through the validator's liveness window and for a
+        retired hull still inside it. The set is not label-free in itself: it
+        changes when hulls are caught or retired and when newcomers enter,
+        which is why matched clean turnover exists. Sorted so that the order
+        does not reveal which hulls entered late.
         """
         return tuple(sorted(self._in_service))
 
@@ -159,6 +195,7 @@ class SimulatedWorld:
             )
         self._open_day = day
         self._inspected = False
+        self._ais_generated = False
 
         entering = [hull for entry, hull in self._pending if entry <= day]
         self._pending = [(entry, hull) for entry, hull in self._pending if entry > day]
@@ -195,11 +232,20 @@ class SimulatedWorld:
         reported at the end of ``day`` (available to the system from day
         ``d + 1``, plan Section 2.2). Raises :class:`InspectionRefused`, and
         changes nothing, if the plan has the wrong size, repeats a hull, or
-        names a hull that is not in service or is on cooldown.
+        names a hull that was caught, was never in service or is on cooldown.
+
+        A clean hull retired by the matched turnover is the exception. The
+        system only learns that it left when its AIS has been silent for the
+        validator's liveness window, so a plan may name it a day or two after
+        it left. It is then inspected like any clean hull: the outcome is
+        ``clean`` (which it is), the slot is used, it goes on cooldown, and it
+        stays out of the fleet. ``DayCounts.inspected_retired`` counts these.
         """
         self._require_open(day, "inspect")
         if self._inspected:
             raise RuntimeError(f"day {day} has already been inspected")
+        if self._ais_generated:
+            raise RuntimeError(f"inspect({day}) must come before generate_ais({day})")
         reasons = self._plan_problems(day, imos)
         if reasons:
             raise InspectionRefused(day, reasons)
@@ -207,6 +253,7 @@ class SimulatedWorld:
 
         reported_at = EPOCH + timedelta(days=day + 1)
         results: list[InspectionResult] = []
+        inspected_retired = 0
         for imo in imos:
             hull = self._hulls[imo]
             if hull.is_shadow:
@@ -216,6 +263,7 @@ class SimulatedWorld:
             else:
                 outcome = InspectionOutcome.clean
                 self._eligible_from[imo] = day + self.config.clean_cooldown_days
+                inspected_retired += imo in self._left_day
             results.append(
                 InspectionResult(
                     day=day,
@@ -226,17 +274,24 @@ class SimulatedWorld:
                     reported_at=reported_at,
                 )
             )
-        self._counts[-1] = replace(self._counts[-1], catches=len(self._caught_today))
+        retired = self._retire_clean_hulls(day, len(self._caught_today))
+        self._counts[-1] = replace(
+            self._counts[-1],
+            catches=len(self._caught_today),
+            clean_retired=retired,
+            inspected_retired=inspected_retired,
+        )
         return results
 
     def generate_ais(self, day: int) -> list[dict[str, object]]:
         """Return the AIS messages of every hull in service on ``day``."""
         self._require_open(day, "generate_ais")
+        self._ais_generated = True
         before = {hull.imo: hull.mmsi for hull in self.fleet.hulls}
         messages = generate_day(self.fleet, day, self.config)
         for hull in self.fleet.hulls:
             if hull.mmsi != before[hull.imo]:
-                self._retired_mmsis.add(before[hull.imo])
+                self._used_mmsi.add(hull.mmsi)
                 self._changes.append(
                     IdentityChange(
                         day, hull.imo, before[hull.imo], hull.mmsi, EPOCH + timedelta(days=day)
@@ -254,28 +309,29 @@ class SimulatedWorld:
         return tuple(change for change in self._changes if change.day == day)
 
     def end_day(self, day: int) -> DayCounts:
-        """Close ``day``: caught hulls leave, and their replacements are scheduled."""
+        """Close ``day``: caught hulls leave, and all newcomers are scheduled."""
         self._require_open(day, "end_day")
+        entry = day + self.config.replacement_delay_days
         if self._caught_today:
-            caught = set(self._caught_today)
-            self.fleet.hulls = [hull for hull in self.fleet.hulls if hull.imo not in caught]
-            self._in_service -= caught
-            self._schedule_replacements(
-                len(self._caught_today), day + self.config.replacement_delay_days
-            )
+            self._remove(self._caught_today)
+            self._schedule_newcomers(len(self._caught_today), entry, is_shadow=True)
+        if self._retired_today:
+            self._schedule_newcomers(self._retired_today, entry, is_shadow=False)
         self._caught_today = []
+        self._retired_today = 0
         self._open_day = None
         self._next_day = day + 1
 
         counts = self._counts[-1]
         logger.info(
             "day %d: eligible_hulls=%d eligible_shadow_hulls=%d "
-            "active_shadow_count=%d catches=%d",
+            "active_shadow_count=%d catches=%d clean_retired=%d inspected_retired=%d",
             counts.day,
             counts.eligible_hulls,
             counts.eligible_shadow_hulls,
             counts.active_shadow_count,
             counts.catches,
+            counts.clean_retired,
         )
         return counts
 
@@ -287,7 +343,7 @@ class SimulatedWorld:
         return tuple(self._counts)
 
     def hull(self, imo: str) -> Hull:
-        """Return any hull of this run by IMO, in service, caught or pending."""
+        """Return any hull of this run by IMO, in service, departed or pending."""
         return self._hulls[imo]
 
     def is_eligible(self, imo: str, day: int) -> bool:
@@ -297,6 +353,11 @@ class SimulatedWorld:
     def caught_day(self, imo: str) -> int | None:
         """The day hull ``imo`` was caught, or ``None`` if it has not been."""
         return self._caught_day.get(imo)
+
+    def left_day(self, imo: str) -> int | None:
+        """The day hull ``imo`` left the fleet, caught or retired, or ``None``."""
+        caught = self._caught_day.get(imo)
+        return caught if caught is not None else self._left_day.get(imo)
 
     def entry_day(self, imo: str) -> int:
         """The day hull ``imo`` entered (0 for the day-0 fleet)."""
@@ -325,6 +386,12 @@ class SimulatedWorld:
             caught = self._caught_day.get(imo)
             if caught is not None:
                 reasons.append(f"hull {imo} was caught on day {caught} and has left the fleet")
+            elif imo in self._left_day:
+                # A retired clean hull: the system can still believe it is
+                # in service, so it may be inspected (see ``inspect``).
+                until = self._eligible_from.get(imo, day)
+                if until > day:
+                    reasons.append(f"hull {imo} is on cooldown until day {until}")
             elif imo not in self._in_service:
                 reasons.append(f"hull {imo} is not in service")
             elif not self.is_eligible(imo, day):
@@ -333,20 +400,60 @@ class SimulatedWorld:
                 )
         return reasons
 
-    def _schedule_replacements(self, count: int, entry_day: int) -> None:
-        """Mint ``count`` replacement shadow hulls that enter on ``entry_day``."""
-        used_imo = set(self._hulls)
-        used_mmsi = set(self._retired_mmsis)
-        for hull in self._hulls.values():
-            used_mmsi.add(hull.mmsi)
-            used_mmsi.update(hull.prior_mmsis)
-            if hull.secondary_mmsi is not None:
-                used_mmsi.add(hull.secondary_mmsi)
+    def _reserve_mmsis(self, hull: Hull) -> None:
+        self._used_mmsi.add(hull.mmsi)
+        self._used_mmsi.update(hull.prior_mmsis)
+        if hull.secondary_mmsi is not None:
+            self._used_mmsi.add(hull.secondary_mmsi)
+
+    def _remove(self, imos: Sequence[str]) -> None:
+        gone = set(imos)
+        self.fleet.hulls = [hull for hull in self.fleet.hulls if hull.imo not in gone]
+        self._in_service -= gone
+
+    def _retire_clean_hulls(self, day: int, catches: int) -> int:
+        """Retire the clean hulls matched to today's catches; return how many.
+
+        (N - S) / S per catch, with the fractional part carried to the next
+        catch so the long-run ratio is exact (19 per catch at the defaults).
+        The hulls are drawn uniformly from every clean hull in service,
+        including any inspected today, from a stream keyed on the seed and the
+        day, so two methods with the same catch counts so far retire the same
+        hulls. They leave at once and send no AIS today, so a system that
+        tracks AIS presence sees them gone by the next decision.
+        """
+        if self.config.clean_turnover != "matched" or catches == 0:
+            return 0
+        n_shadow = self.config.n_shadow
+        total = catches * (self.config.n_hulls - n_shadow) + self._turnover_carry
+        count, self._turnover_carry = divmod(total, n_shadow)
+        candidates = sorted(
+            imo for imo in self._in_service if not self._hulls[imo].is_shadow
+        )
+        rng = derive_rng(self.seed, "clean-turnover", day)
+        retirees = rng.sample(candidates, min(count, len(candidates)))
+        for imo in retirees:
+            self._left_day[imo] = day
+        self._remove(retirees)
+        self._retired_today = len(retirees)
+        return len(retirees)
+
+    def _schedule_newcomers(self, count: int, entry_day: int, *, is_shadow: bool) -> None:
+        """Mint ``count`` new hulls of one kind that enter on ``entry_day``."""
         for _ in range(count):
+            index = self._replacements if is_shadow else self._clean_newcomers
             hull = generate_replacement(
-                self.seed, self._replacements, self.config, used_mmsi, used_imo
+                self.seed,
+                index,
+                self.config,
+                self._used_mmsi,
+                self._used_imo,
+                is_shadow=is_shadow,
             )
-            self._replacements += 1
+            if is_shadow:
+                self._replacements += 1
+            else:
+                self._clean_newcomers += 1
             self._hulls[hull.imo] = hull
             self._entry_day[hull.imo] = entry_day
             self._pending.append((entry_day, hull))

@@ -8,10 +8,17 @@ baseline on the simulator (``simulation_rules.md`` Section 1.3) and to test
 how the rules interact; the real daily cycle goes through the Redis streams
 and PostgreSQL instead.
 
-The plan method sees only what the running system could know: the hulls
-in service, which carry no label and which a real office sees in AIS, and
-eligibility from its own ledger of outcomes. It never sees the hidden
-labels.
+The plan method sees only what the running system could know: the hulls in
+service and its own ledger of outcomes. The hulls in service stand in for
+"the hulls seen in AIS during the previous day", which a real office has and
+which is not label-free: hulls leave when caught or retired and newcomers
+enter. Matched clean turnover (spec 1.2) keeps that set at the fleet's base
+rate. The ledger checks liveness from the same set, as the real system does
+from AIS: a plan may still name a retired hull within the liveness window
+(the simulator reports it ``clean``), and is rejected after that, without
+reading the simulator's state.
+``PlanMethod`` is meant for label-blind baselines and test drivers only: it
+never receives the hidden labels.
 
 There is no scorer in this loop, so there is nothing to fall back to: an
 invalid plan is a bug in the plan method here and raises ``ValueError``.
@@ -24,7 +31,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from shifting_hulls.baselines import pick_random
-from shifting_hulls.plan_validator import InspectionLedger, validate_plan
+from shifting_hulls.plan_validator import (
+    DEFAULT_LIVENESS_DAYS,
+    InspectionLedger,
+    validate_plan,
+)
 from shifting_hulls.schemas import InspectionResult
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_world import DayCounts, SimulatedWorld
@@ -73,18 +84,21 @@ def run_closed_loop(
 ) -> LoopRun:
     """Run ``days`` simulated days of ``method`` on the fleet of ``seed``."""
     world = SimulatedWorld(seed, config)
-    ledger = InspectionLedger(clean_cooldown_days=config.clean_cooldown_days)
+    ledger = InspectionLedger(
+        clean_cooldown_days=config.clean_cooldown_days, liveness_days=DEFAULT_LIVENESS_DAYS
+    )
     budget = config.inspection_budget
     results: list[InspectionResult] = []
-    # Every hull the system has seen, caught ones included: a real office
-    # keeps their history, so a plan naming one is rejected as caught, not
-    # as unknown.
+    # Every hull the system has seen, caught and retired ones included: a
+    # real office keeps their history, so a plan naming one is rejected as
+    # having left, not as unknown.
     identities: dict[str, str] = {}
 
     for day in range(days):
         world.start_day(day)
         in_service = world.in_service_imos()
         identities.update((imo, imo) for imo in in_service)
+        ledger.record_sightings(day - 1, in_service)
         eligible = [imo for imo in in_service if ledger.is_eligible(imo, day)]
         proposed = list(method(day, eligible))
         check = validate_plan(

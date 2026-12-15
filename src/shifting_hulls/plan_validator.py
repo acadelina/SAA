@@ -14,9 +14,15 @@ the scorer's top-K over eligible hulls, and both are logged.
 hidden fleet table (Section 1.1). So eligibility here comes from the system's
 own inspection outcomes (:class:`InspectionLedger`): a hull with a ``shadow``
 outcome was caught and has left the fleet, and a hull with a ``clean``
-outcome is blocked for the cooldown, which is a public rule. Identities come
-from the links the system has seen itself, an AIS record that carries both an
-MMSI and an IMO (:func:`identity_map`). Nothing here imports the simulator.
+outcome is blocked for the cooldown, which is a public rule. A hull can also
+leave the fleet without being inspected (the matched clean turnover of
+Section 1.2). The system cannot know that from outcomes, only from AIS: a hull
+that sent nothing during the last ``liveness_days`` days before the decision
+(default :data:`DEFAULT_LIVENESS_DAYS`, 3) is treated as having left. Within
+that window a retired hull can still be planned; the simulator then reports
+it ``clean`` and the slot is used (``docs/decisions.md`` D12). Identities come
+from the links the system has seen itself, an AIS record that carries both
+an MMSI and an IMO (:func:`identity_map`). Nothing here imports the simulator.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import psycopg
 
@@ -32,18 +38,38 @@ from shifting_hulls.schemas import InspectionOutcome, InspectionResult
 
 logger = logging.getLogger(__name__)
 
+#: A hull with no AIS during this many days before a decision is treated as
+#: having left the fleet. The window trades two errors. A retired clean hull
+#: stays plan-able for ``window - 1`` days after it leaves (the simulator
+#: then reports it ``clean``, a wasted inspection; see ``simulator_world``).
+#: A live hull that is silent for the whole window is wrongly blocked. With
+#: whole-day silences on about 1.3% of hull-days (the fitted gap model of
+#: issue #14), a 1-day window would block about 13 live hulls a day; three
+#: silent days in a row are rare enough to ignore, while a retired hull is
+#: plan-able for at most 2 days.
+DEFAULT_LIVENESS_DAYS = 3
+
 
 @dataclass
 class InspectionLedger:
-    """Per-hull eligibility, derived from past inspection outcomes only.
+    """Per-hull eligibility, from the system's own outcomes and AIS sightings.
 
-    Hulls are keyed by IMO, as in the inspection results. ``record`` is
-    idempotent, so replaying the same results gives the same ledger.
+    Hulls are keyed by IMO, as in the inspection results. ``record`` and
+    ``record_sightings`` are idempotent, so replaying the same inputs gives
+    the same ledger. With ``liveness_days`` set, a hull must also have been
+    seen in AIS during the last ``liveness_days`` days before the decision;
+    ``None`` switches that check off.
     """
 
     clean_cooldown_days: int = 7
+    liveness_days: int | None = None
     _caught_day: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _last_clean_day: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+    _last_seen_day: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.liveness_days is not None and self.liveness_days < 1:
+            raise ValueError(f"liveness_days must be 1 or more, got {self.liveness_days}")
 
     def record(self, day: int, imo: str, outcome: InspectionOutcome | str) -> None:
         """Add one inspection outcome."""
@@ -56,6 +82,11 @@ class InspectionLedger:
         """Add the outcomes of a batch of inspection results."""
         for result in results:
             self.record(result.day, result.imo, result.outcome)
+
+    def record_sightings(self, day: int, imos: Iterable[str]) -> None:
+        """Note that hulls ``imos`` sent AIS during ``day`` (-1 for the day before day 0)."""
+        for imo in imos:
+            self._last_seen_day[imo] = max(day, self._last_seen_day.get(imo, day))
 
     def caught_day(self, imo: str) -> int | None:
         """The day hull ``imo`` was caught, or ``None``."""
@@ -73,6 +104,14 @@ class InspectionLedger:
                 return (
                     f"was inspected clean on day {last_clean} and is on cooldown "
                     f"until day {until}"
+                )
+        if self.liveness_days is not None:
+            seen = self._last_seen_day.get(imo)
+            if seen is None or seen < day - self.liveness_days:
+                days = "day" if self.liveness_days == 1 else f"{self.liveness_days} days"
+                return (
+                    f"sent no AIS during the {days} before day {day} and is treated "
+                    "as having left the fleet"
                 )
         return None
 
@@ -239,20 +278,37 @@ def decide_plan(
 
 
 def load_ledger(
-    conn: psycopg.Connection, day: int, clean_cooldown_days: int
+    conn: psycopg.Connection,
+    day: int,
+    clean_cooldown_days: int,
+    *,
+    before: datetime | None = None,
+    identities: Mapping[str, str] | None = None,
+    liveness_days: int | None = DEFAULT_LIVENESS_DAYS,
 ) -> InspectionLedger:
-    """Build the ledger for the decision on ``day`` from stored inspection results.
+    """Build the ledger for the decision on ``day`` from stored results and AIS.
 
     Uses results of days before ``day`` only: a day's results are reported at
-    its end and available from the next day (plan Section 2.2).
+    its end and available from the next day (plan Section 2.2). With
+    ``liveness_days`` set, it also records which hulls sent AIS in that many
+    days before ``before``, the start of ``day`` (required then);
+    ``identities`` defaults to :func:`load_identities` at ``before``.
     """
-    ledger = InspectionLedger(clean_cooldown_days=clean_cooldown_days)
+    ledger = InspectionLedger(
+        clean_cooldown_days=clean_cooldown_days, liveness_days=liveness_days
+    )
     rows = conn.execute(
         "SELECT day, imo, outcome FROM clean_results WHERE day < %s ORDER BY day",
         (day,),
     ).fetchall()
     for result_day, imo, outcome in rows:
         ledger.record(result_day, imo, outcome)
+    if liveness_days is not None:
+        if before is None:
+            raise ValueError("load_ledger needs `before` to check liveness")
+        if identities is None:
+            identities = load_identities(conn, before)
+        record_recent_sightings(conn, ledger, day, identities, before)
     return ledger
 
 
@@ -263,3 +319,29 @@ def load_identities(conn: psycopg.Connection, before: datetime) -> dict[str, str
         (before,),
     ).fetchall()
     return identity_map((mmsi, imo) for mmsi, imo in rows)
+
+
+def record_recent_sightings(
+    conn: psycopg.Connection,
+    ledger: InspectionLedger,
+    day: int,
+    identities: Mapping[str, str],
+    before: datetime,
+) -> None:
+    """Record which hulls sent AIS in the ``liveness_days`` days before ``before``.
+
+    ``before`` is the start of the decision day ``day``. A row counts for its
+    hull through its IMO, or through its MMSI when the IMO is missing and the
+    MMSI is linked to one hull in ``identities``.
+    """
+    window = ledger.liveness_days or DEFAULT_LIVENESS_DAYS
+    rows = conn.execute(
+        "SELECT DISTINCT imo, mmsi, "
+        "floor(extract(epoch FROM ts - %s) / 86400)::int AS days_before "
+        "FROM clean_ais WHERE ts >= %s AND ts < %s",
+        (before, before - timedelta(days=window), before),
+    ).fetchall()
+    for imo, mmsi, days_before in rows:
+        hull = imo or identities.get(mmsi)
+        if hull is not None:
+            ledger.record_sightings(day + days_before, [hull])

@@ -22,6 +22,63 @@ from shifting_hulls.plan_validator import PlanDecision
 ACCEPTED = "accepted"
 REJECTED = "rejected"
 FALLBACK = "fallback"
+#: A fallback that could not be filled to K: logged, never executed.
+SHORT = "short"
+
+
+class ShortPlanError(RuntimeError):
+    """Raised when fewer than K eligible hulls are known, so no plan can run.
+
+    The rejected plan and the short fallback are stored before this is
+    raised, so the log is complete; ``plan_id`` is the short fallback's id.
+    """
+
+    def __init__(self, decision: PlanDecision, budget: int, plan_id: str) -> None:
+        self.decision = decision
+        self.budget = budget
+        self.plan_id = plan_id
+        super().__init__(
+            f"day {decision.day}: only {len(decision.hulls)} eligible hulls are known, "
+            f"fewer than K = {budget}, so no plan can be executed (logged as {plan_id})"
+        )
+
+
+class PlanConflict(RuntimeError):
+    """Raised when a rerun would store a different plan under an existing id."""
+
+    def __init__(self, plan_id: str, stored: object, new: object) -> None:
+        self.plan_id = plan_id
+        super().__init__(
+            f"plan {plan_id} is already stored with different content "
+            f"(stored {stored!r}, new {new!r}); the inputs changed since it was "
+            "written, so it is not overwritten"
+        )
+
+
+def _check_rerun(
+    conn: psycopg.Connection,
+    plan_id: str,
+    row: tuple[int, str, int, str, Mapping[str, Any] | None],
+    top: Sequence[RankedHull],
+) -> None:
+    day, method, budget, status, detail = row
+    stored_row = conn.execute(
+        "SELECT day, method, budget, status, detail FROM plans WHERE plan_id = %s",
+        (plan_id,),
+    ).fetchone()
+    new_row = (day, method, budget, status, None if detail is None else dict(detail))
+    if stored_row is None or tuple(stored_row) != new_row:
+        raise PlanConflict(plan_id, stored_row, new_row)
+    stored_items = [
+        tuple(item)
+        for item in conn.execute(
+            "SELECT rank, imo, score FROM plan_items WHERE plan_id = %s ORDER BY rank",
+            (plan_id,),
+        ).fetchall()
+    ]
+    new_items = [(rank, hull.imo, hull.score) for rank, hull in enumerate(top, start=1)]
+    if stored_items != new_items:
+        raise PlanConflict(plan_id, stored_items, new_items)
 
 
 def plan_id_for(day: int, method: str) -> str:
@@ -43,18 +100,21 @@ def write_plan(
     """Write the top ``budget`` hulls from ``ranked`` as a plan. Returns the plan id.
 
     ``plan_id`` defaults to one derived from ``day`` and ``method``, so
-    rerunning the same day and method is idempotent (``ON CONFLICT DO
-    NOTHING``) rather than creating a second, competing plan. ``status`` and
+    rerunning the same day and method never creates a second, competing
+    plan. A rerun that would store exactly the same plan is a no-op. A rerun
+    whose plan differs, because the inputs changed since the first run, raises
+    :class:`PlanConflict` and changes nothing: a stored plan may already have
+    been executed, so it is never overwritten silently. ``status`` and
     ``detail`` record what the validator made of the plan (see
     ``sql/001_init.sql``).
     """
     plan_id = plan_id or plan_id_for(day, method)
     top = ranked[:budget]
     with conn.transaction():
-        conn.execute(
+        inserted = conn.execute(
             "INSERT INTO plans (plan_id, day, method, budget, status, detail) "
             "VALUES (%s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (plan_id) DO NOTHING",
+            "ON CONFLICT (plan_id) DO NOTHING RETURNING plan_id",
             (
                 plan_id,
                 day,
@@ -63,12 +123,14 @@ def write_plan(
                 status,
                 None if detail is None else Jsonb(dict(detail)),
             ),
-        )
+        ).fetchone()
+        if inserted is None:
+            _check_rerun(conn, plan_id, (day, method, budget, status, detail), top)
+            return plan_id
         for rank, hull in enumerate(top, start=1):
             conn.execute(
                 "INSERT INTO plan_items (plan_id, rank, imo, score, reason) "
-                "VALUES (%s, %s, %s, %s, %s) "
-                "ON CONFLICT (plan_id, imo) DO NOTHING",
+                "VALUES (%s, %s, %s, %s, %s)",
                 (
                     plan_id,
                     rank,
@@ -95,29 +157,37 @@ def write_decision(
     stored under ``method`` with status ``rejected``, no items, and its
     proposed items and the validator's reasons in ``detail``; the fallback is
     stored under its own plan id with status ``fallback`` and the id of the
-    plan it replaces. ``scores`` gives each hull's score under the ranking
-    the items came from.
+    plan it replaces. A fallback with fewer than ``budget`` hulls is stored
+    with status ``short`` instead and :class:`ShortPlanError` is raised: the
+    simulator only inspects exactly K hulls, so there is no executed plan
+    that day. ``scores`` gives each hull's score under the ranking the items
+    came from.
     """
     items = [RankedHull(imo=imo, score=scores.get(imo, 0.0)) for imo in decision.hulls]
     if not decision.fell_back:
         return write_plan(conn, decision.day, method, budget, items)
 
-    rejected_id = write_plan(
-        conn,
-        decision.day,
-        method,
-        budget,
-        [],
-        status=REJECTED,
-        detail={"proposed": list(decision.proposed), "reasons": list(decision.reasons)},
-    )
-    return write_plan(
-        conn,
-        decision.day,
-        fallback_method,
-        budget,
-        items,
-        status=FALLBACK,
-        detail={"replaces": rejected_id},
-        plan_id=f"{rejected_id}-fallback",
-    )
+    short = len(decision.hulls) < budget
+    with conn.transaction():
+        rejected_id = write_plan(
+            conn,
+            decision.day,
+            method,
+            budget,
+            [],
+            status=REJECTED,
+            detail={"proposed": list(decision.proposed), "reasons": list(decision.reasons)},
+        )
+        fallback_id = write_plan(
+            conn,
+            decision.day,
+            fallback_method,
+            budget,
+            items,
+            status=SHORT if short else FALLBACK,
+            detail={"replaces": rejected_id},
+            plan_id=f"{rejected_id}-fallback",
+        )
+    if short:
+        raise ShortPlanError(decision, budget, fallback_id)
+    return fallback_id

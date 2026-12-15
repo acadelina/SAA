@@ -25,7 +25,7 @@ from shifting_hulls.simulator import (
     simulate_days,
 )
 from shifting_hulls.simulator_ais import EPOCH, generate_day
-from shifting_hulls.simulator_config import SimulatorConfig, load_config
+from shifting_hulls.simulator_config import DEV_SEEDS, SimulatorConfig, load_config
 from shifting_hulls.simulator_fleet import generate_fleet, generate_replacement
 from shifting_hulls.simulator_history import generate_history, hull_history
 
@@ -295,8 +295,9 @@ def test_history_gives_every_prior_identity_its_own_messages() -> None:
         seen.setdefault(str(message["imo"]), set()).add(str(message["mmsi"]))
 
     hull_with_history = next(h for h in fleet.hulls if h.prior_mmsis)
-    assert seen[hull_with_history.imo] == set(hull_with_history.prior_mmsis)
-    assert len(history) == sum(len(h.prior_mmsis) for h in fleet.hulls) * 3
+    # Every prior identity, plus the current one in the day before day 0.
+    assert seen[hull_with_history.imo] == {*hull_with_history.prior_mmsis, hull_with_history.mmsi}
+    assert len(history) == sum(len(h.prior_mmsis) + 1 for h in fleet.hulls) * 3
 
 
 def test_hull_history_can_end_at_a_later_entry_time() -> None:
@@ -309,13 +310,47 @@ def test_hull_history_can_end_at_a_later_entry_time() -> None:
     entry = EPOCH + timedelta(days=12)
     at_entry = hull_history(hull, fleet.seed, config, end=entry)
 
-    assert len(at_epoch) == len(hull.prior_mmsis) * config.history_messages_per_mmsi
+    assert len(at_epoch) == (len(hull.prior_mmsis) + 1) * config.history_messages_per_mmsi
     shift = [
         datetime.fromisoformat(str(b["ts"])) - datetime.fromisoformat(str(a["ts"]))
         for a, b in zip(at_epoch, at_entry, strict=True)
     ]
     assert set(shift) == {timedelta(days=12)}
     assert all(datetime.fromisoformat(str(m["ts"])) < entry for m in at_entry)
+
+
+def test_every_hull_sends_its_current_mmsi_in_the_day_before_it_enters() -> None:
+    config = SimulatorConfig(n_hulls=300, shadow_fraction=0.2)
+    fleet = generate_fleet(2001, config)
+    history = generate_history(fleet, config)
+    last_day = {
+        str(m["mmsi"])
+        for m in history
+        if EPOCH - timedelta(days=1) <= datetime.fromisoformat(str(m["ts"])) < EPOCH
+    }
+    assert {h.mmsi for h in fleet.hulls} <= last_day
+    assert not last_day & {m for h in fleet.hulls for m in h.prior_mmsis}
+
+
+def test_day_zero_visibility_does_not_depend_on_the_label() -> None:
+    """A hull is visible to the day-0 ranking if a pre-day-0 record carries its IMO.
+
+    Before every hull sent its current MMSI before day 0, a third of clean
+    hulls and 7% of shadow hulls had no record at all, which raised the shadow
+    share among visible hulls from 5% to 6.8%.
+    """
+    config = SimulatorConfig()
+    visible_shadow = visible = 0
+    for seed in DEV_SEEDS:
+        fleet = generate_fleet(seed, config)
+        seen = {m["imo"] for m in generate_history(fleet, config) if m["imo"] is not None}
+        visible += len(seen)
+        visible_shadow += sum(1 for h in fleet.hulls if h.is_shadow and h.imo in seen)
+    # A hull without prior MMSIs is missed only if all 4 presence messages
+    # lack the IMO (0.42 ** 4, about 3%), the same chance for either label.
+    assert visible >= 0.98 * config.n_hulls * len(DEV_SEEDS)
+    # 250 shadow hulls in 5000: a binomial SD of about 0.3 points around 5%.
+    assert abs(visible_shadow / visible - 0.05) < 0.01
 
 
 def test_day_zero_churn_counts_are_not_degenerate() -> None:
@@ -395,6 +430,31 @@ def test_replacement_warm_start_matches_the_day_zero_shadow_distribution() -> No
     assert max(ages) <= config.warm_start_max_age_years
 
 
+def test_a_clean_newcomer_is_drawn_like_a_day_zero_clean_hull() -> None:
+    config = SimulatorConfig(n_hulls=2000, shadow_fraction=0.5)
+    fleet = generate_fleet(2001, config)
+    day0 = [len(h.prior_mmsis) for h in fleet.hulls if not h.is_shadow]
+
+    used_mmsi, used_imo = _issued_identifiers(config)
+    newcomers = [
+        generate_replacement(2001, index, config, used_mmsi, used_imo, is_shadow=False)
+        for index in range(1000)
+    ]
+    assert not any(h.is_shadow for h in newcomers)
+    later = [len(h.prior_mmsis) for h in newcomers]
+    # About 1.4 prior MMSIs for both, per-hull SD about 1.4: 0.3 is over 4 SE.
+    assert abs(sum(day0) / len(day0) - sum(later) / len(later)) < 0.3
+    tankers = sum(1 for h in newcomers if 80 <= h.ship_type <= 89) / len(newcomers)
+    assert tankers < 0.25
+
+
+def test_clean_and_shadow_newcomers_use_separate_streams() -> None:
+    config = SimulatorConfig(n_hulls=200)
+    shadow = generate_replacement(2001, 0, config, *_issued_identifiers(config))
+    clean = generate_replacement(2001, 0, config, *_issued_identifiers(config), is_shadow=False)
+    assert shadow.imo != clean.imo
+
+
 def test_redis_stream_publisher_satisfies_the_protocol() -> None:
     # xadd is never called here; this only checks RedisStreamPublisher is
     # constructible without a live connection (redis-py connects lazily).
@@ -431,6 +491,7 @@ def test_inspection_settings_default_to_the_spec_values() -> None:
     assert config.caught_shadow_action == "remove_and_replace"
     assert config.replacement_delay_days == 1
     assert config.clean_cooldown_days == 7
+    assert config.clean_turnover == "matched"
 
 
 @pytest.mark.parametrize(
@@ -442,6 +503,7 @@ def test_inspection_settings_default_to_the_spec_values() -> None:
         ({"inspection_budget": 0}, "inspection_budget must be at least 1"),
         ({"clean_cooldown_days": 7.5}, "clean_cooldown_days must be an integer"),
         ({"replacement_delay_days": True}, "replacement_delay_days must be an integer"),
+        ({"clean_turnover": "all"}, "use one of matched, none"),
     ],
 )
 def test_load_config_rejects_unsupported_inspection_settings(

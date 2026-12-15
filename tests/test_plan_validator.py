@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import random
+from datetime import datetime
 
 import pytest
 
@@ -21,6 +22,7 @@ from shifting_hulls.plan_validator import (
     validate_plan,
 )
 from shifting_hulls.schemas import InspectionOutcome
+from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_world import SimulatedWorld
 
@@ -172,6 +174,74 @@ def test_a_valid_plan_is_used_as_proposed() -> None:
     )
     assert not decision.fell_back
     assert decision.hulls == tuple(HULLS[5:10])
+
+
+def test_a_hull_silent_in_ais_for_a_day_is_treated_as_having_left_the_fleet() -> None:
+    """A retired clean hull is never inspected, so only AIS silence tells it left."""
+    ledger = InspectionLedger(liveness_days=1)
+    ledger.record_sightings(8, HULLS[:5])
+    ledger.record_sightings(9, HULLS[1:5])
+
+    check = _check(HULLS[:5], ledger, day=10)
+    assert check.reasons == (
+        f"hull {HULLS[0]} sent no AIS during the day before day 10 and is treated "
+        "as having left the fleet",
+    )
+    assert _check(HULLS[1:6], ledger, day=10).reasons == (
+        f"hull {HULLS[5]} sent no AIS during the day before day 10 and is treated "
+        "as having left the fleet",
+    )
+    assert InspectionLedger().is_eligible(HULLS[0], 10)
+    assert InspectionLedger(liveness_days=3).blocked_reason(HULLS[0], 10) == (
+        "sent no AIS during the 3 days before day 10 and is treated as having left the fleet"
+    )
+
+
+def test_liveness_days_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="liveness_days"):
+        InspectionLedger(liveness_days=0)
+
+
+def test_the_ledger_from_outcomes_and_ais_agrees_with_the_simulator_on_every_hull() -> None:
+    """Section 1.1 with matched turnover: retired hulls are found from AIS alone.
+
+    The ledger sees only what the system would ingest: the warm start, each
+    day's AIS and newcomers' history, and the outcomes. It must agree with the
+    hidden state on every hull that ever existed, retired and caught included.
+    """
+    config = SimulatorConfig(n_hulls=200, shadow_fraction=0.1, inspection_budget=10)
+    world = SimulatedWorld(1002, config)
+    ledger = InspectionLedger(clean_cooldown_days=config.clean_cooldown_days, liveness_days=1)
+    links: list[tuple[str, str]] = []
+
+    def ingest(messages: list[dict[str, object]]) -> None:
+        links.extend((str(m["mmsi"]), str(m["imo"])) for m in messages if m["imo"] is not None)
+        identities = identity_map(links)
+        for message in messages:
+            hull = message["imo"] or identities.get(str(message["mmsi"]))
+            ts = datetime.fromisoformat(str(message["ts"]))
+            ledger.record_sightings((ts - EPOCH).days, [str(hull)] if hull else [])
+
+    ingest(world.warm_start())
+    rng = random.Random(2)
+    retired = unlinked = 0
+    for day in range(15):
+        ingest(world.start_day(day))
+        known = {imo for _, imo in links}
+        for imo in known:
+            if ledger.is_eligible(imo, day) != world.is_eligible(imo, day):
+                # A hull whose few pre-entry messages all lacked an IMO is
+                # not yet linked to its current MMSI; it shows up a day later.
+                assert world.entry_day(imo) == day, (imo, day)
+                assert "sent no AIS" in str(ledger.blocked_reason(imo, day))
+                unlinked += 1
+        eligible = sorted(i for i in known if ledger.is_eligible(i, day))
+        ledger.record_results(world.inspect(day, rng.sample(eligible, 10), f"p-{day:04d}"))
+        ingest(world.generate_ais(day))
+        world.end_day(day)
+        retired += world.day_counts[-1].clean_retired
+    assert retired > 50
+    assert unlinked < 0.05 * (config.n_hulls + retired)
 
 
 def test_the_ledger_built_from_outcomes_agrees_with_the_simulator_every_day() -> None:
