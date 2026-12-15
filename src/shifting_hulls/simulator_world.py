@@ -58,7 +58,7 @@ from datetime import datetime, timedelta
 
 from shifting_hulls.schemas import InspectionOutcome, InspectionResult
 from shifting_hulls.simrng import derive_rng
-from shifting_hulls.simulator_ais import EPOCH, generate_day
+from shifting_hulls.simulator_ais import EPOCH, generate_day, in_label_free_order
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_fleet import Hull, generate_fleet, generate_replacement
 from shifting_hulls.simulator_history import generate_history, hull_history
@@ -199,6 +199,9 @@ class SimulatedWorld:
 
         entering = [hull for entry, hull in self._pending if entry <= day]
         self._pending = [(entry, hull) for entry, hull in self._pending if entry > day]
+        # Newcomers are scheduled shadow first; admit them in an order that
+        # does not depend on the label.
+        derive_rng(self.seed, "entry-order", day).shuffle(entering)
         history: list[dict[str, object]] = []
         entry_time = EPOCH + timedelta(days=day)
         for hull in entering:
@@ -209,6 +212,7 @@ class SimulatedWorld:
                 self._changes.append(
                     IdentityChange(day, hull.imo, hull.prior_mmsis[-1], hull.mmsi, entry_time)
                 )
+        history = in_label_free_order(history)
 
         in_service = [self._hulls[imo] for imo in self._in_service]
         eligible = [hull for hull in in_service if self.is_eligible(hull.imo, day)]

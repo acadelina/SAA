@@ -90,6 +90,10 @@ with `clean_turnover: matched` (the default):
 - Every hull, day-0 or newcomer, also sends a few messages under its current
   MMSI during the day before it enters, so whether a hull is visible before
   its first decision does not depend on its label.
+- Newcomers enter in a seeded random order, and every batch the simulator
+  publishes (warm start, newcomer history, a day's AIS) is sorted by
+  timestamp and MMSI, so the order of messages on the stream says nothing
+  about which newcomers are shadow.
 
 Newcomers are then shadow at the base rate S / N, N and S stay constant, and
 the only label signal a newcomer carries is the one a day-0 hull carries: its
@@ -154,8 +158,11 @@ be silent for a whole day. Within those days a plan may still name a retired
 hull. The validator cannot know, so the plan is valid; the simulator then
 inspects the hull like any clean hull it no longer has at sea: the outcome is
 `clean`, the slot is used, the hull goes on cooldown, and the day's
-`inspected_retired` count records it. A test checks that the system's view
-agrees with the hidden state on every hull it knows, every day of a run.
+`inspected_retired` count records it. A test checks, every day of a run, that
+the system's view agrees with the hidden state on every hull it knows except
+for two lags it cannot avoid: a retired hull looks live for up to 2 days after
+it left, and a newcomer whose few pre-entry messages all lacked an IMO is not
+yet linked to its current MMSI on its entry day.
 
 *Changed 13 Dec 2026 (issue #12): Proposed, see D15.* With matched clean
 turnover the random baseline over 30 days is 1.09 catches per day at a 7-day

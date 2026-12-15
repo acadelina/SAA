@@ -15,6 +15,7 @@ from datetime import datetime
 import pytest
 
 from shifting_hulls.plan_validator import (
+    DEFAULT_LIVENESS_DAYS,
     InspectionLedger,
     decide_plan,
     eligible_top_k,
@@ -202,16 +203,28 @@ def test_liveness_days_must_be_positive() -> None:
         InspectionLedger(liveness_days=0)
 
 
-def test_the_ledger_from_outcomes_and_ais_agrees_with_the_simulator_on_every_hull() -> None:
+@pytest.mark.parametrize("liveness_days", [1, DEFAULT_LIVENESS_DAYS])
+def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags(
+    liveness_days: int,
+) -> None:
     """Section 1.1 with matched turnover: retired hulls are found from AIS alone.
 
     The ledger sees only what the system would ingest: the warm start, each
-    day's AIS and newcomers' history, and the outcomes. It must agree with the
-    hidden state on every hull that ever existed, retired and caught included.
+    day's AIS and newcomers' history, and the outcomes. It agrees with the
+    hidden state on every hull it knows, every day, except for two lags that
+    the system cannot avoid:
+
+    * a newcomer whose few pre-entry messages all lacked an IMO is not yet
+      linked to its current MMSI on its entry day (both windows);
+    * a retired clean hull still looks live for ``liveness_days - 1`` days
+      after it left, so with the default 3-day window for up to 2 days
+      (D12; the simulator then inspects it as ``clean``).
     """
     config = SimulatorConfig(n_hulls=200, shadow_fraction=0.1, inspection_budget=10)
     world = SimulatedWorld(1002, config)
-    ledger = InspectionLedger(clean_cooldown_days=config.clean_cooldown_days, liveness_days=1)
+    ledger = InspectionLedger(
+        clean_cooldown_days=config.clean_cooldown_days, liveness_days=liveness_days
+    )
     links: list[tuple[str, str]] = []
 
     def ingest(messages: list[dict[str, object]]) -> None:
@@ -224,14 +237,19 @@ def test_the_ledger_from_outcomes_and_ais_agrees_with_the_simulator_on_every_hul
 
     ingest(world.warm_start())
     rng = random.Random(2)
-    retired = unlinked = 0
+    retired = unlinked = lagging_retirees = 0
     for day in range(15):
         ingest(world.start_day(day))
         known = {imo for _, imo in links}
         for imo in known:
-            if ledger.is_eligible(imo, day) != world.is_eligible(imo, day):
-                # A hull whose few pre-entry messages all lacked an IMO is
-                # not yet linked to its current MMSI; it shows up a day later.
+            if ledger.is_eligible(imo, day) == world.is_eligible(imo, day):
+                continue
+            left = world.left_day(imo)
+            if ledger.is_eligible(imo, day):
+                assert world.caught_day(imo) is None and left is not None, (imo, day)
+                assert 0 < day - left < liveness_days, (imo, day, left)
+                lagging_retirees += 1
+            else:
                 assert world.entry_day(imo) == day, (imo, day)
                 assert "sent no AIS" in str(ledger.blocked_reason(imo, day))
                 unlinked += 1
@@ -242,6 +260,10 @@ def test_the_ledger_from_outcomes_and_ais_agrees_with_the_simulator_on_every_hul
         retired += world.day_counts[-1].clean_retired
     assert retired > 50
     assert unlinked < 0.05 * (config.n_hulls + retired)
+    if liveness_days == 1:
+        assert lagging_retirees == 0
+    else:
+        assert lagging_retirees > 0
 
 
 def test_the_ledger_built_from_outcomes_agrees_with_the_simulator_every_day() -> None:
