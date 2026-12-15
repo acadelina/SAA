@@ -360,6 +360,29 @@ independent of identity changes for both groups. At s = 1 both channels are
 strong. Any intermediate value is linear in the probability that a shadow hull
 carries the tell.
 
+*Clarification (Dec 2026, issue #13).* The text above left four points open;
+the code (`simulator_compliance`) follows these readings.
+
+- The 5% per hull-day is the rate of every compliance event, of every type,
+  for both groups: about 50 events a day at N = 1000. Listings are drawn the
+  same way, so at s = 0 the compliance stream carries no label information.
+- An identity change is a hand-over to a new primary MMSI that AIS shows:
+  MMSI churn during the run, and the hand-over that ends the warm-start
+  history, at day 0 for the day-0 fleet and on the entry day for a
+  replacement (Section 1.2). Names and flags do not change in the simulator
+  yet.
+- The matching event for a shadow identity change is an extra event on top
+  of the base rate, drawn like a base event (same type mix and identifier
+  rules) and published within 1 day of the change. Label-blind event counts
+  are therefore equal at s = 0 only; at s = 1 shadow hulls have about twice
+  the events per hull-day of clean hulls.
+- A hull's registry remark is carried in the note of every compliance event
+  about it, so the system learns it with the hull's first event. A true hint
+  names one of the hull's real prior MMSIs; a shadow hull with no prior MMSI
+  gets the re-registration remark that names no identity, which is also in
+  the generic pool. A generic remark fills the same templates with an MMSI
+  that is none of the hull's identities.
+
 ### 4.3 Sweep
 
 Run every method at four strengths:
