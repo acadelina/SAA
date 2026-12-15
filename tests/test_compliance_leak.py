@@ -4,8 +4,10 @@ A hull draws compliance events only while it is in the fleet, so "first
 compliance event recently" leans towards newcomers. Matched clean turnover
 makes newcomers shadow at the base rate S / N, so that must say nothing about
 the label beyond what spec Section 4.2 puts into the stream on purpose: at
-strength ``coupling_signal`` an extra event for a shadow hull's identity
-change (D19), which also raises the shadow hulls' event count.
+strength ``coupling_signal``, a shadow hull's in-run identity change (churn,
+or a newcomer's entry hand-over) gets an event within a day, and the hull's
+base rate is thinned afterwards so that its expected events per hull-day stay
+at the base rate (D19). The coupling moves when events happen, not how many.
 
 The probes are label-blind pickers fed only by the published streams, like
 the running system: hulls seen in AIS, eligibility from their own results
@@ -14,15 +16,19 @@ catches per day over the five development seeds and 30 days:
 
 * **Negative control (s = 0).** With both channels off the stream carries no
   label information (spec 4.2), so none of "first event most recent", "most
-  events" and "newcomer with an event on arrival" beats the random picker by
-  more than ``TOLERANCE``: event timing, newcomer status and event counts
-  (time in the fleet) alone are worth nothing.
-* **Configured strength.** Neither newcomer probe beats the count probe, a
-  reader of the intended channel's rate effect that ignores timing and
-  newcomer status, by more than ``TOLERANCE``: what they gain over random is
-  the coupling channel (a newcomer's entry hand-over is an identity change,
-  coupled like a day-0 hull's), not newcomer status. The count probe does
-  beat random, so the intended signal is there to find.
+  events", "newcomer with an event on arrival" and the timing probe beats
+  the random picker by more than ``TOLERANCE``: event timing, newcomer
+  status and event counts alone are worth nothing. ("Most events" scores
+  below random: the hulls longest in the fleet are the clean survivors.)
+* **No count signal at any strength.** The count probe at s = 0.5 and
+  s = 1 stays within ``TOLERANCE`` of its own s = 0 score.
+* **The timing channel carries the signal.** The timing probe, which ranks
+  first the hulls with an event published within a day and a half of an
+  identity change it saw in AIS (or of its arrival), beats random by more
+  than ``TOLERANCE`` at s = 0.5, and does not at s = 0.
+* **Newcomer status adds nothing.** At s = 0.5 neither newcomer probe beats
+  the timing probe by more than ``TOLERANCE``: what they gain is the
+  coupling of entry hand-overs, not being new.
 * **The probe can see a leak.** A stream that, wrongly, records an event when
   a shadow replacement enters (and none for clean newcomers) gives the
   arrival probe a large lift at s = 0, so the passes above are not blind.
@@ -41,6 +47,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import cache
 
 import pytest
 
@@ -85,15 +92,23 @@ class Probe:
         self.events: list[tuple[str, datetime]] = []
         #: The decision day on which each hull was first seen in AIS.
         self.arrival: dict[str, int] = {}
+        self.mmsis: dict[str, set[str]] = {}
+        #: When a hull already seen at a decision showed a new MMSI in AIS.
+        self.changes: dict[str, list[datetime]] = {}
 
     def xadd(self, name: str, fields: Mapping[str, str]) -> object:
         message = json.loads(fields["data"])
         if name == "ais" and message["imo"] is not None:
             imo = message["imo"]
+            mmsi = message["mmsi"]
+            ts = datetime.fromisoformat(message["ts"])
             self.known.add(imo)
-            self.mmsi_to_imo[message["mmsi"]] = imo
-            seen = (datetime.fromisoformat(message["ts"]) - EPOCH) // timedelta(days=1)
-            self.ledger.record_sightings(seen, [imo])
+            self.mmsi_to_imo[mmsi] = imo
+            self.ledger.record_sightings((ts - EPOCH) // timedelta(days=1), [imo])
+            mmsis = self.mmsis.setdefault(imo, set())
+            if imo in self.arrival and mmsi not in mmsis:
+                self.changes.setdefault(imo, []).append(ts)
+            mmsis.add(mmsi)
         elif name == "compliance":
             imo = message["imo"] or self.mmsi_to_imo.get(message["mmsi"])
             if imo is not None:
@@ -142,6 +157,42 @@ def event_on_arrival(probe: Probe, eligible: list[str]) -> list[str]:
     return sorted(eligible, key=lambda imo: imo not in flagged)
 
 
+def event_after_change(probe: Probe, eligible: list[str]) -> list[str]:
+    """The timing probe: an event published soon after a change seen in AIS first.
+
+    A change is a new MMSI for a hull already seen at a decision, or a hull's
+    arrival mid-run (its entry hand-over comes with its history). The window
+    is a day and a half, the spec's day plus the spread of AIS timestamps.
+    """
+    window = timedelta(hours=36)
+    changes = {imo: list(times) for imo, times in probe.changes.items()}
+    for imo, day in probe.arrival.items():
+        if day > 0:
+            changes.setdefault(imo, []).append(EPOCH + timedelta(days=day))
+    flagged = {
+        imo
+        for imo, published in probe.events
+        if any(at <= published < at + window for at in changes.get(imo, ()))
+    }
+    return sorted(eligible, key=lambda imo: imo not in flagged)
+
+
+RANKINGS: dict[str, Ranking] = {
+    "random": at_random,
+    "recency": first_event_recently,
+    "count": most_events,
+    "arrival": event_on_arrival,
+    "timing": event_after_change,
+}
+
+
+@cache
+def score(strength: float, name: str) -> float:
+    """Mean catches per day of probe ``name`` at s_text = s_couple = ``strength``."""
+    config = replace(CONFIG, text_signal=strength, coupling_signal=strength)
+    return mean_catches(config, RANKINGS[name])
+
+
 def mean_catches(config: SimulatorConfig, ranking: Ranking) -> float:
     """Mean catches per day of ``ranking`` over the development seeds."""
     per_run = []
@@ -176,36 +227,35 @@ class EntryLeakStream(ComplianceStream):
         return events
 
 
-@pytest.fixture(scope="module")
-def random_baseline() -> float:
-    return mean_catches(CONFIG, at_random)
+def test_at_zero_signal_no_probe_beats_random() -> None:
+    for name in ("recency", "count", "arrival", "timing"):
+        assert score(0.0, name) <= score(0.0, "random") + TOLERANCE, name
 
 
-def test_at_zero_signal_compliance_timing_and_counts_are_worth_nothing(
-    random_baseline: float,
-) -> None:
-    for ranking in (first_event_recently, most_events, event_on_arrival):
-        assert mean_catches(NO_SIGNAL, ranking) <= random_baseline + TOLERANCE, ranking
+@pytest.mark.parametrize("strength", [0.5, 1.0])
+def test_the_coupling_adds_no_count_signal(strength: float) -> None:
+    assert abs(score(strength, "count") - score(0.0, "count")) <= TOLERANCE
 
 
-def test_at_the_configured_strength_newcomer_probes_add_nothing_to_the_channel(
-    random_baseline: float,
-) -> None:
-    count = mean_catches(CONFIG, most_events)
-    assert count > random_baseline + TOLERANCE, "the coupling channel should be findable"
-    assert mean_catches(CONFIG, first_event_recently) <= count + TOLERANCE
-    assert mean_catches(CONFIG, event_on_arrival) <= count + TOLERANCE
+def test_the_timing_channel_carries_the_signal() -> None:
+    assert score(0.5, "timing") > score(0.5, "random") + TOLERANCE
+
+
+def test_newcomer_probes_gain_no_more_than_the_timing_channel() -> None:
+    for name in ("recency", "arrival"):
+        assert score(0.5, name) <= score(0.5, "timing") + TOLERANCE, name
 
 
 def test_the_arrival_probe_finds_a_stream_that_marks_shadow_newcomers(
-    random_baseline: float, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(simulator_loop, "ComplianceStream", EntryLeakStream)
-    assert mean_catches(NO_SIGNAL, event_on_arrival) > random_baseline + TOLERANCE
+    leaky = mean_catches(NO_SIGNAL, event_on_arrival)
+    assert leaky > score(0.0, "random") + TOLERANCE
 
 
 if __name__ == "__main__":
-    print("random", round(mean_catches(CONFIG, at_random), 3))
-    for label, config in (("s = 0", NO_SIGNAL), ("s = 0.5", CONFIG)):
-        for ranking in (first_event_recently, most_events, event_on_arrival):
-            print(label, ranking.__name__, round(mean_catches(config, ranking), 3))
+    for strength in (0.0, 0.5, 1.0):
+        print(strength, {name: round(score(strength, name), 3) for name in RANKINGS})
+    simulator_loop.ComplianceStream = EntryLeakStream  # type: ignore[misc]
+    print("leaky stream, arrival probe", round(mean_catches(NO_SIGNAL, event_on_arrival), 3))
