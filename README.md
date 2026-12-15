@@ -48,7 +48,7 @@ Run Simulator v1 (fleet and AIS stream only; see `docs/specs/simulation_rules.md
 set -a; . ./.env; set +a
 .venv/bin/python -m shifting_hulls.simulator --seed 2001 --days 30
 ```
-`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Before day 0 the simulator publishes each hull's warm-start identity history, dated in the past, so the churn baseline has something to rank on from the first day; `--no-history` skips it. This command publishes the AIS stream only, with no inspections; the compliance and inspection-result streams, and the daily decision loop, are later milestones.
+`--seed` should be one of the development seeds (1001-1005) or evaluation seeds (2001-2010) fixed in `docs/specs/simulation_rules.md` Section 6.1. `--config` points at a YAML file like `config/simulator.yaml`; omitting it uses the same defaults as that file. `--redis-url` defaults to `$REDIS_URL`. Before day 0 the simulator publishes each hull's warm-start identity history, dated in the past, so the churn baseline has something to rank on from the first day; `--no-history` skips it. This command publishes the AIS stream only, with no inspections; the three-stream loop below adds the compliance and inspection-result streams and the daily decision.
 
 Once AIS data for a day has reached `clean_ais`, turn it into a logged plan - Week 2's thin vertical slice:
 ```sh
@@ -69,6 +69,29 @@ Measure the random baseline on the simulator, with the daily counts the spec ask
 .venv/bin/python -I scripts/analysis/measure_random_baseline.py --seeds 1001 --daily
 ```
 It runs the simulator, the random picker and the validator in one process (`shifting_hulls.closed_loop`), with no Redis or database, and should agree with `scripts/analysis/check_simulator_design.py`: about 1.12 catches per day at a 7-day cooldown (1.126 over the 50 development-seed runs above).
+
+### The three-stream loop
+
+`scripts/pipeline/run_loop.py` runs the closed loop for D days over all three streams: AIS (`ais`), compliance events (`compliance`: listings, port-state detentions and registry changes with their notes) and inspection results (`results`, one per inspected hull per day). Before each day's decision it drains the streams into PostgreSQL with an in-process consumer, then plans from the database only, with data from before the day, exactly as `run_day.py` does, and sends the plan back to the simulator (`shifting_hulls.simulator_loop.run_streams`):
+```sh
+set -a; . ./.env; set +a
+.venv/bin/python -I scripts/pipeline/run_loop.py --seed 1001 --days 30 --method churn_rule
+```
+`--method random` uses the random picker instead. `--config` takes a simulator YAML; its compliance block sets the event rates and delays, and `text_signal` and `coupling_signal` set the two signal strengths of `docs/specs/simulation_rules.md` Section 4 (0, 0.25, 0.5 or 1; default 0.5). Every compliance rate is an assumption, listed in `docs/evidence_log.md`. Do not run a separate consumer on the same Redis at the same time.
+
+The tables have no column for the seed, so each run needs an empty PostgreSQL database and empty Redis streams, and the script refuses to start otherwise. To produce several seeds, give each its own database and Redis database index:
+```sh
+set -a; . ./.env; set +a
+for seed in 1001 1002 1003 1004 1005; do
+  db="shifting_hulls_$seed"
+  docker compose exec -T postgres sh -c "createdb -U \"\$POSTGRES_USER\" $db"
+  docker compose exec -T postgres sh -c "psql -U \"\$POSTGRES_USER\" -d $db" < sql/001_init.sql
+  .venv/bin/python -I scripts/pipeline/run_loop.py --seed "$seed" --days 30 --method random \
+    --database-url "postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:${POSTGRES_PORT:-5432}/$db" \
+    --redis-url "redis://127.0.0.1:${REDIS_PORT:-6379}/$((seed - 1000))"
+done
+```
+A default run publishes about 20 AIS messages per hull per day, so 30 days at N = 1000 is roughly 600,000 messages, each stored in its own transaction; a config with a lower `messages_per_hull_per_day` is much faster when AIS volume does not matter. What the compliance stream reveals at each strength is measured by `python -I scripts/analysis/measure_compliance_stream.py` (E8, in-process, no database).
 
 Integration tests exercise the real PostgreSQL and Redis through an isolated Docker Compose project. They use a unique project name and free host ports (override with `IT_REDIS_PORT` and `IT_POSTGRES_PORT`), apply `sql/001_init.sql`, and remove their containers and volumes when they finish:
 ```sh
