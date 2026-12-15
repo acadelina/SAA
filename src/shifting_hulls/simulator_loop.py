@@ -46,6 +46,7 @@ from typing import Any
 
 from shifting_hulls.schemas import InspectionResult
 from shifting_hulls.simulator import StreamPublisher, publish_messages
+from shifting_hulls.simulator_ais import in_label_free_order
 from shifting_hulls.simulator_compliance import ComplianceStream
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_world import DayCounts, SimulatedWorld
@@ -122,11 +123,13 @@ def run_streams(
     def publish(stream: str, messages: Iterable[Mapping[str, Any]]) -> None:
         published[stream] += publish_messages(publisher, stream, messages)
 
-    publish("ais", ais_order(world.warm_start()))
+    publish("ais", in_label_free_order(world.warm_start()))
     for day in range(days):
         # Shadow replacements and clean newcomers alike: their history goes
-        # out before the decision, in a label-independent order.
-        publish("ais", ais_order(world.start_day(day)))
+        # out before the decision. The world already orders every batch by
+        # (timestamp, MMSI); sorting again here keeps the publisher safe
+        # whatever the source.
+        publish("ais", in_label_free_order(world.start_day(day)))
         sync()
         plan = decide(day)
         day_results: list[InspectionResult] = []
@@ -139,7 +142,7 @@ def run_streams(
 
         # After ``inspect``: hulls retired by the turnover send no AIS and
         # draw no compliance event from today on.
-        publish("ais", ais_order(world.generate_ais(day)))
+        publish("ais", in_label_free_order(world.generate_ais(day)))
         compliance.generate_day(day, world.fleet.hulls, world.identity_changes(day))
         publish("compliance", (e.model_dump(mode="json") for e in compliance.release(day)))
         publish(
@@ -159,13 +162,3 @@ def run_streams(
         unpublished_compliance=len(compliance.queued),
         skipped_days=tuple(skipped),
     )
-
-
-def ais_order(messages: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """``messages`` sorted by (timestamp, MMSI), so stream order says nothing of the label.
-
-    The simulator builds a batch hull by hull, and the hull order can follow
-    the label (newcomers are minted per kind). Sorting on what every message
-    carries makes the Redis entry order a function of the content only.
-    """
-    return sorted(messages, key=lambda m: (str(m["ts"]), str(m["mmsi"])))

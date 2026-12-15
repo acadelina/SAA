@@ -24,7 +24,6 @@ from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_loop import (
     RecordingPublisher,
     StreamRun,
-    ais_order,
     run_streams,
 )
 
@@ -172,16 +171,6 @@ def test_every_ais_batch_is_published_in_a_label_independent_order() -> None:
     for day in range(DAYS):
         imos = [r["imo"] for r in results if r["day"] == day]
         assert imos == sorted(imos)
-
-
-def test_ais_order_ignores_the_input_order() -> None:
-    messages = [
-        {"ts": "2026-01-01T00:00:05+00:00", "mmsi": "273000002"},
-        {"ts": "2026-01-01T00:00:01+00:00", "mmsi": "273000009"},
-        {"ts": "2026-01-01T00:00:01+00:00", "mmsi": "273000001"},
-    ]
-    expected = [messages[2], messages[1], messages[0]]
-    assert ais_order(messages) == ais_order(list(reversed(messages))) == expected
 
 
 def test_a_day_without_an_executable_plan_inspects_nothing() -> None:
