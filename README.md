@@ -77,7 +77,7 @@ It runs the simulator, the random picker and the validator in one process (`shif
 set -a; . ./.env; set +a
 .venv/bin/python -I scripts/pipeline/run_loop.py --seed 1001 --days 30 --method churn_rule
 ```
-`--method random` uses the random picker instead. `--config` takes a simulator YAML; its compliance block sets the event rates and delays, and `text_signal` and `coupling_signal` set the two signal strengths of `docs/specs/simulation_rules.md` Section 4 (0, 0.25, 0.5 or 1; default 0.5). Every compliance rate is an assumption, listed in `docs/evidence_log.md`. Do not run a separate consumer on the same Redis at the same time.
+Each day's newcomers (shadow replacements and clean newcomers) have their warm-start history published before the decision, the plan's eligibility comes from stored results and AIS liveness, and every batch goes out in an order fixed by its content, so the stream order reveals no label. A day with fewer than K eligible hulls known is logged as a `short` plan and inspects nothing; the run carries on and the script prints which days were skipped. `--method random` uses the random picker instead. `--config` takes a simulator YAML; its compliance block sets the event rates and delays, and `text_signal` and `coupling_signal` set the two signal strengths of `docs/specs/simulation_rules.md` Section 4 (0, 0.25, 0.5 or 1; default 0.5). Every compliance rate is an assumption, listed in `docs/evidence_log.md`. Do not run a separate consumer on the same Redis at the same time.
 
 The tables have no column for the seed, so each run needs an empty PostgreSQL database and empty Redis streams, and the script refuses to start otherwise. To produce several seeds, give each its own database and Redis database index:
 ```sh
