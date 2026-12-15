@@ -370,13 +370,16 @@ def test_identity_changes_are_the_hand_overs_ais_shows() -> None:
             if change.old_mmsi == mmsi_before.get(change.imo):
                 kinds["churn"] += 1
                 assert hull.mmsi == change.new_mmsi
+                assert change.kind == "churn"
             elif day == 0 and change.imo in day0:
                 kinds["day0"] += 1
                 assert change.old_mmsi == hull.prior_mmsis[-1]
+                assert change.kind == "warm_start"
             else:
                 kinds["entry"] += 1
                 assert world.entry_day(change.imo) == day
                 assert change.old_mmsi == hull.prior_mmsis[-1]
+                assert change.kind == "entry"
         world.end_day(day)
 
     assert kinds["day0"] == sum(1 for hull in day0.values() if hull.prior_mmsis)

@@ -55,6 +55,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Literal
 
 from shifting_hulls.schemas import InspectionOutcome, InspectionResult
 from shifting_hulls.simrng import derive_rng
@@ -97,8 +98,10 @@ class IdentityChange:
     of change are recorded, all visible to a system that reads AIS: the
     hand-over from a day-0 hull's newest prior MMSI at day 0, the same
     hand-over for a replacement on its entry day (Section 1.2), and MMSI
-    churn during the run (``simulator_ais``). The compliance stream couples
-    its events to these (``simulation_rules.md`` Section 4.2).
+    churn during the run (``simulator_ais``). ``kind`` says which:
+    ``warm_start``, ``entry`` or ``churn``. The compliance stream couples its
+    events to the in-run kinds, ``entry`` and ``churn`` (``simulation_rules.md``
+    Section 4.2, D19).
     """
 
     day: int
@@ -106,6 +109,7 @@ class IdentityChange:
     old_mmsi: str
     new_mmsi: str
     at: datetime
+    kind: Literal["warm_start", "entry", "churn"] = "churn"
 
 
 class InspectionRefused(ValueError):
@@ -155,7 +159,7 @@ class SimulatedWorld:
         self._next_day = 0
         self._counts: list[DayCounts] = []
         self._changes: list[IdentityChange] = [
-            IdentityChange(0, hull.imo, hull.prior_mmsis[-1], hull.mmsi, EPOCH)
+            IdentityChange(0, hull.imo, hull.prior_mmsis[-1], hull.mmsi, EPOCH, "warm_start")
             for hull in self.fleet.hulls
             if hull.prior_mmsis
         ]
@@ -210,7 +214,9 @@ class SimulatedWorld:
             history.extend(hull_history(hull, self.seed, self.config, end=entry_time))
             if hull.prior_mmsis:
                 self._changes.append(
-                    IdentityChange(day, hull.imo, hull.prior_mmsis[-1], hull.mmsi, entry_time)
+                    IdentityChange(
+                        day, hull.imo, hull.prior_mmsis[-1], hull.mmsi, entry_time, "entry"
+                    )
                 )
         history = in_label_free_order(history)
 
