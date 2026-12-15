@@ -424,8 +424,12 @@ the code (`simulator_compliance`) follows these readings.
 - An identity change is a hand-over to a new primary MMSI that AIS shows:
   MMSI churn during the run, and the hand-over that ends the warm-start
   history, at day 0 for the day-0 fleet and on the entry day for a
-  replacement (Section 1.2). Names and flags do not change in the simulator
-  yet.
+  newcomer, shadow replacement or clean newcomer alike (Section 1.2). Names
+  and flags do not change in the simulator yet.
+- A hull draws compliance events only while it is in the fleet: none before
+  it enters, none from the day a retired clean hull leaves, none after a
+  caught hull's catch day. An event that happened earlier may still be
+  published after the hull has left.
 - The matching event for a shadow identity change is an extra event on top
   of the base rate, drawn like a base event (same type mix and identifier
   rules) and published within 1 day of the change. Label-blind event counts
