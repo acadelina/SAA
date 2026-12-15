@@ -14,6 +14,8 @@ Implements ``docs/specs/simulation_rules.md`` Section 1 on top of the fleet
    clean hull goes on cooldown (Section 1.3). A shadow hull is caught.
 4. ``generate_ais(d)``: the day's AIS for every hull in service, including
    hulls caught today, which are still at sea until the end of the day.
+   ``identity_changes(d)`` then lists the day's MMSI hand-overs, which the
+   compliance stream (``simulator_compliance``) couples its events to.
 5. ``end_day(d)``: caught hulls leave the fleet for good, and one replacement
    per catch is scheduled to enter before the decision on day
    ``d + replacement_delay_days``.
@@ -36,7 +38,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from shifting_hulls.schemas import InspectionOutcome, InspectionResult
 from shifting_hulls.simulator_ais import EPOCH, generate_day
@@ -63,6 +65,25 @@ class DayCounts:
     eligible_hulls: int
     eligible_shadow_hulls: int
     catches: int = 0
+
+
+@dataclass(frozen=True)
+class IdentityChange:
+    """One hull handing over from one primary MMSI to another, as AIS shows it.
+
+    ``at`` is when the new MMSI takes over: the start of ``day``. Three kinds
+    of change are recorded, all visible to a system that reads AIS: the
+    hand-over from a day-0 hull's newest prior MMSI at day 0, the same
+    hand-over for a replacement on its entry day (Section 1.2), and MMSI
+    churn during the run (``simulator_ais``). The compliance stream couples
+    its events to these (``simulation_rules.md`` Section 4.2).
+    """
+
+    day: int
+    imo: str
+    old_mmsi: str
+    new_mmsi: str
+    at: datetime
 
 
 class InspectionRefused(ValueError):
@@ -102,6 +123,11 @@ class SimulatedWorld:
         self._inspected = False
         self._next_day = 0
         self._counts: list[DayCounts] = []
+        self._changes: list[IdentityChange] = [
+            IdentityChange(0, hull.imo, hull.prior_mmsis[-1], hull.mmsi, EPOCH)
+            for hull in self.fleet.hulls
+            if hull.prior_mmsis
+        ]
 
     # -- Public view: what a real office could also learn from AIS --------
 
@@ -142,6 +168,10 @@ class SimulatedWorld:
             self.fleet.hulls.append(hull)
             self._in_service.add(hull.imo)
             history.extend(hull_history(hull, self.seed, self.config, end=entry_time))
+            if hull.prior_mmsis:
+                self._changes.append(
+                    IdentityChange(day, hull.imo, hull.prior_mmsis[-1], hull.mmsi, entry_time)
+                )
 
         in_service = [self._hulls[imo] for imo in self._in_service]
         eligible = [hull for hull in in_service if self.is_eligible(hull.imo, day)]
@@ -207,7 +237,21 @@ class SimulatedWorld:
         for hull in self.fleet.hulls:
             if hull.mmsi != before[hull.imo]:
                 self._retired_mmsis.add(before[hull.imo])
+                self._changes.append(
+                    IdentityChange(
+                        day, hull.imo, before[hull.imo], hull.mmsi, EPOCH + timedelta(days=day)
+                    )
+                )
         return messages
+
+    def identity_changes(self, day: int) -> tuple[IdentityChange, ...]:
+        """The primary-MMSI hand-overs recorded for ``day`` so far, in order.
+
+        Complete for ``day`` once ``generate_ais(day)`` has run: the entry
+        hand-overs are recorded by ``start_day`` and the churn by
+        ``generate_ais``.
+        """
+        return tuple(change for change in self._changes if change.day == day)
 
     def end_day(self, day: int) -> DayCounts:
         """Close ``day``: caught hulls leave, and their replacements are scheduled."""
