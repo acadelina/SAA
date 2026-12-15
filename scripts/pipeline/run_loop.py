@@ -5,8 +5,13 @@ AIS, compliance and inspection-result streams to Redis. Before every
 decision, an in-process ingestion consumer drains the streams into
 PostgreSQL, and the day's plan is made from the database only, exactly as
 ``run_day.py`` makes it: from rows dated before the day, with eligibility from
-stored results, through the plan validator, and logged in ``plans``. The plan
-then goes back to the simulator, which inspects it and publishes the results.
+stored results and AIS liveness (``load_ledger`` with ``before``), through
+the plan validator, and logged in ``plans``. The plan then goes back to the
+simulator, which inspects it and publishes the results. When fewer than K
+eligible hulls are known, the validator logs a ``short`` plan and raises
+``ShortPlanError``; the loop then inspects nothing that day and carries on. A
+``PlanConflict`` (a stored plan with different content) cannot happen on the
+empty database a run starts from, so it stops the run.
 
 Methods: ``churn_rule`` (``run_day.plan_day``) or ``random`` (the random
 picker over the eligible hulls the system has seen, the floor of plan
@@ -46,12 +51,12 @@ from shifting_hulls.plan_validator import (  # noqa: E402
     load_identities,
     load_ledger,
 )
-from shifting_hulls.plans import write_decision  # noqa: E402
+from shifting_hulls.plans import ShortPlanError, write_decision  # noqa: E402
 from shifting_hulls.schemas import STREAMS  # noqa: E402
 from shifting_hulls.simrng import derive_rng  # noqa: E402
 from shifting_hulls.simulator import RedisStreamPublisher  # noqa: E402
 from shifting_hulls.simulator_config import SimulatorConfig, load_config  # noqa: E402
-from shifting_hulls.simulator_loop import Decide, StreamRun, run_streams  # noqa: E402
+from shifting_hulls.simulator_loop import Decide, Plan, StreamRun, run_streams  # noqa: E402
 from shifting_hulls.stores import PostgresStore  # noqa: E402
 
 logger = logging.getLogger("run_loop")
@@ -74,10 +79,14 @@ def drain(source: RedisStreamSource, consumer: Consumer, count: int = 1000) -> i
 def churn_rule_decider(conn: psycopg.Connection, config: SimulatorConfig) -> Decide:
     """The churn rule's plan for each day, as ``run_day.py`` makes it."""
 
-    def decide(day: int) -> tuple[str, tuple[str, ...]]:
-        result = run_day.plan_day(
-            conn, day, config.inspection_budget, config.clean_cooldown_days
-        )
+    def decide(day: int) -> Plan | None:
+        try:
+            result = run_day.plan_day(
+                conn, day, config.inspection_budget, config.clean_cooldown_days
+            )
+        except ShortPlanError as error:
+            logger.warning("%s", error)
+            return None
         return result.plan_id, result.decision.hulls
 
     return decide
@@ -88,9 +97,12 @@ def random_decider(conn: psycopg.Connection, config: SimulatorConfig, seed: int)
     rng = derive_rng(seed, "random-picker", 0)
     budget = config.inspection_budget
 
-    def decide(day: int) -> tuple[str, tuple[str, ...]]:
-        ledger = load_ledger(conn, day, config.clean_cooldown_days)
-        identities = load_identities(conn, run_day.history_cutoff(day))
+    def decide(day: int) -> Plan | None:
+        before = run_day.history_cutoff(day)
+        identities = load_identities(conn, before)
+        ledger = load_ledger(
+            conn, day, config.clean_cooldown_days, before=before, identities=identities
+        )
         known = sorted(set(identities.values()))
         eligible = [imo for imo in known if ledger.is_eligible(imo, day)]
         decision = decide_plan(
@@ -101,9 +113,13 @@ def random_decider(conn: psycopg.Connection, config: SimulatorConfig, seed: int)
             ledger=ledger,
             identities=identities,
         )
-        plan_id = write_decision(
-            conn, decision, method="random", fallback_method="random", budget=budget, scores={}
-        )
+        try:
+            plan_id = write_decision(
+                conn, decision, method="random", fallback_method="random", budget=budget, scores={}
+            )
+        except ShortPlanError as error:
+            logger.warning("%s", error)
+            return None
         return plan_id, decision.hulls
 
     return decide
@@ -206,6 +222,8 @@ def main() -> None:
         + f"; {run.unpublished_compliance} compliance event(s) due after the last day"
     )
     print(f"catches per day: {catches} (mean {sum(catches) / max(len(catches), 1):.2f})")
+    if run.skipped_days:
+        print(f"no executable plan (short) on day(s) {list(run.skipped_days)}")
 
 
 if __name__ == "__main__":
