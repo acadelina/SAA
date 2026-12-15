@@ -8,6 +8,7 @@ from outcomes, is tested in ``test_plan_validator.py``.
 
 from __future__ import annotations
 
+import logging
 import random
 from datetime import datetime, timedelta
 
@@ -380,3 +381,15 @@ def test_identity_changes_are_the_hand_overs_ais_shows() -> None:
     assert kinds["day0"] == sum(1 for hull in day0.values() if hull.prior_mmsis)
     assert kinds["entry"] > 0
     assert kinds["churn"] > 0
+
+def test_end_day_logs_every_count(caplog: pytest.LogCaptureFixture) -> None:
+    world = SimulatedWorld(1001, SimulatorConfig(n_hulls=200, inspection_budget=10))
+    with caplog.at_level(logging.INFO, logger="shifting_hulls.simulator_world"):
+        _run_day(world, 0, oracle_plan(world, 0))
+    counts = world.day_counts[0]
+    assert [record.getMessage() for record in caplog.records] == [
+        f"day 0: eligible_hulls={counts.eligible_hulls} "
+        f"eligible_shadow_hulls={counts.eligible_shadow_hulls} "
+        f"active_shadow_count={counts.active_shadow_count} catches={counts.catches} "
+        f"clean_retired={counts.clean_retired} inspected_retired=0"
+    ]

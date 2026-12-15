@@ -332,6 +332,7 @@ class SimulatedWorld:
             counts.active_shadow_count,
             counts.catches,
             counts.clean_retired,
+            counts.inspected_retired,
         )
         return counts
 
