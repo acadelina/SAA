@@ -2,7 +2,9 @@
 
 The decision here is a random picker that reads only what the loop has
 published (``StreamSystem``), the way the running system reads only its
-streams: hulls it has seen in AIS, eligibility from its own results.
+streams: hulls it has seen in AIS, eligibility from its own results and from
+AIS liveness (a hull silent for the liveness window has left, as the plan
+validator assumes).
 """
 
 from __future__ import annotations
@@ -15,11 +17,16 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from shifting_hulls.ingest import Rejection, validate_message
-from shifting_hulls.plan_validator import InspectionLedger
+from shifting_hulls.plan_validator import DEFAULT_LIVENESS_DAYS, InspectionLedger
 from shifting_hulls.schemas import STREAMS
 from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.simulator_config import SimulatorConfig
-from shifting_hulls.simulator_loop import RecordingPublisher, StreamRun, run_streams
+from shifting_hulls.simulator_loop import (
+    RecordingPublisher,
+    StreamRun,
+    ais_order,
+    run_streams,
+)
 
 CONFIG = SimulatorConfig(
     n_hulls=300,
@@ -51,9 +58,16 @@ class StreamSystem:
             max((datetime.fromisoformat(e["publish_time"]) for e in events), default=None),
             max((r["day"] for r in results), default=None),
         )
-        ledger = InspectionLedger(clean_cooldown_days=self.config.clean_cooldown_days)
+        ledger = InspectionLedger(
+            clean_cooldown_days=self.config.clean_cooldown_days,
+            liveness_days=DEFAULT_LIVENESS_DAYS,
+        )
         for result in results:
             ledger.record(result["day"], result["imo"], result["outcome"])
+        for message in ais:
+            if message["imo"] is not None:
+                seen = (datetime.fromisoformat(message["ts"]) - EPOCH) // timedelta(days=1)
+                ledger.record_sightings(seen, [message["imo"]])
         known = sorted({m["imo"] for m in ais if m["imo"] is not None})
         eligible = [imo for imo in known if ledger.is_eligible(imo, day)]
         plan = self.rng.sample(eligible, self.config.inspection_budget)
@@ -134,3 +148,53 @@ def test_a_run_is_deterministic() -> None:
     first, _, _ = _run()
     second, _, _ = _run()
     assert first.entries == second.entries
+
+
+def test_every_ais_batch_is_published_in_a_label_independent_order() -> None:
+    """Stream order must not reveal the label (e.g. shadow newcomers listed first).
+
+    Each run of consecutive AIS entries (warm start, then a day's newcomer
+    history followed by the day's AIS) is sorted by (timestamp, MMSI), so the
+    Redis order is a function of the content only. Results are sorted by IMO.
+    """
+    publisher, _, run = _run()
+    assert sum(counts.catches for counts in run.day_counts) > 0, "need newcomers"
+    runs: list[list[tuple[str, str]]] = [[]]
+    for stream, fields in publisher.entries:
+        if stream != "ais":
+            runs.append([])
+            continue
+        message = json.loads(fields["data"])
+        runs[-1].append((message["ts"], message["mmsi"]))
+    for batch in runs:
+        assert batch == sorted(batch)
+    results = publisher.messages("results")
+    for day in range(DAYS):
+        imos = [r["imo"] for r in results if r["day"] == day]
+        assert imos == sorted(imos)
+
+
+def test_ais_order_ignores_the_input_order() -> None:
+    messages = [
+        {"ts": "2026-01-01T00:00:05+00:00", "mmsi": "273000002"},
+        {"ts": "2026-01-01T00:00:01+00:00", "mmsi": "273000009"},
+        {"ts": "2026-01-01T00:00:01+00:00", "mmsi": "273000001"},
+    ]
+    expected = [messages[2], messages[1], messages[0]]
+    assert ais_order(messages) == ais_order(list(reversed(messages))) == expected
+
+
+def test_a_day_without_an_executable_plan_inspects_nothing() -> None:
+    """A short plan (``ShortPlanError`` in the real system) skips the day's inspections."""
+    publisher = RecordingPublisher()
+    system = StreamSystem(publisher, CONFIG)
+
+    def decide(day: int) -> tuple[str, Sequence[str]] | None:
+        return None if day == 2 else system.decide(day)
+
+    run = run_streams(1001, CONFIG, 4, publisher, decide)
+    assert run.skipped_days == (2,)
+    days = [r["day"] for r in publisher.messages("results")]
+    assert sorted(set(days)) == [0, 1, 3]
+    assert len(days) == 3 * CONFIG.inspection_budget
+    assert run.day_counts[2].catches == 0
