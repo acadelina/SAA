@@ -9,19 +9,27 @@ later and sometimes out of order"). Every rate is an assumption set in
 What the events say about the hidden label follows
 ``docs/specs/simulation_rules.md`` Section 4.2 and nothing more:
 
-* **Base events, label-blind.** Each hull in service gets one event on a
-  given day with probability ``compliance_event_rate`` (5%), whether it is
-  shadow or clean. The event's type, time, delay, identifiers and note are
-  drawn the same way for both groups, from a stream keyed on (seed, day,
-  hull). Listings are base events too, so at s = 0 the stream carries no
-  label information at all.
-* **Coupling channel, s_couple.** For each identity change of a shadow hull
-  (``SimulatedWorld.identity_changes``), with probability
-  ``coupling_signal`` one extra event is drawn the same way as a base event
-  but timed to the change: it carries the hull's IMO or the new MMSI and is
-  published within one day of the change, which is the spec's "matching
-  compliance event" (Section 2.2). Clean hulls never get one. At s = 0 event
-  timing is independent of identity changes for both groups.
+* **Base events.** Each hull in service gets one event on a given day with
+  probability ``compliance_event_rate`` (r, 5%). The event's type, time,
+  delay, identifiers and note are drawn the same way for both groups, from a
+  stream keyed on (seed, day, hull). Listings are base events too, so at
+  s = 0 the stream carries no label information at all.
+* **Coupling channel, s_couple.** For each in-run identity change of a shadow
+  hull (``SimulatedWorld.identity_changes``: MMSI churn and a newcomer's
+  entry hand-over, not the day-0 end of the warm-start history), with
+  probability ``coupling_signal`` an event is drawn the same way as a base
+  event but timed to the change: it carries the hull's IMO or the new MMSI
+  and is published within one day of the change, which is the spec's
+  "matching compliance event" (Section 2.2). Clean hulls never get one. To
+  keep the expected events per hull-day at r for both groups (spec 4.2: the
+  rate is per hull-day, not per change), every such change also thins the
+  hull's base rate by s / W for the W = ceil(1 / r) days from the change
+  (20 at r = 5%): the s expected events the coupling adds are taken off the
+  base events of the following days, so the coupling moves when a shadow
+  hull's events happen, not how many there are. The count still runs ahead
+  by up to s in the W days after a change, and a hull that leaves, or a run
+  that ends, inside the window keeps that lead. At s = 0 nothing is thinned
+  and event timing is independent of identity changes for both groups.
 * **Text channel, s_text.** Each hull has one registry remark, fixed when it
   is created, carried in the note of every event about it. With probability
   ``text_signal`` a shadow hull's remark is a true hint: it names one of the
@@ -32,7 +40,8 @@ What the events say about the hidden label follows
 
 Every draw is keyed on the run seed and the hull (and the day or the change),
 never on the signal strength, so a higher strength only adds coupled events
-and true hints to what a lower one produced (spec 6.1: the strength changes
+and true hints to what a lower one produced, and turns base events in the
+thinning windows off (the same draw against a lower threshold) (spec 6.1: the strength changes
 text and event content, not the hull list). The catch itself is not echoed
 as a detention event: the outcome reaches the system on the results stream
 only.
@@ -41,6 +50,7 @@ only.
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
@@ -155,6 +165,30 @@ class ComplianceStream:
         self._remarks: dict[str, str | None] = {}
         self._queued: list[ComplianceEvent] = []
         self._subjects: dict[str, str] = {}
+        #: Days of each shadow hull's identity changes, for the thinning.
+        self._windows: dict[str, list[int]] = {}
+        rate = self.config.compliance_event_rate
+        #: W in the module docstring: thinning by s / W for W days removes s
+        #: expected base events, and W >= 1 / rate keeps the rate >= 0.
+        self.thinning_days = math.ceil(1 / rate - 1e-9) if rate > 0 else 0
+
+    def base_rate(self, imo: str, day: int) -> float:
+        """The probability of a base event for hull ``imo`` on ``day``.
+
+        ``compliance_event_rate``, less ``coupling_signal / W`` for each of
+        the hull's shadow identity changes in the last W days (including
+        ``day``), never below 0. Clean hulls, and every hull at s = 0, get
+        the plain rate.
+        """
+        rate = self.config.compliance_event_rate
+        if not self.thinning_days or not self.config.coupling_signal:
+            return rate
+        recent = sum(
+            1
+            for changed in self._windows.get(imo, ())
+            if changed <= day < changed + self.thinning_days
+        )
+        return max(0.0, rate - recent * self.config.coupling_signal / self.thinning_days)
 
     def remark(self, hull: Hull) -> str | None:
         """``hull``'s registry remark (see :func:`registry_remark`), cached per hull."""
@@ -173,13 +207,21 @@ class ComplianceStream:
         """
         config = self.config
         day_start = EPOCH + timedelta(days=day)
-        in_service: dict[str, Hull] = {}
+        in_service = {hull.imo: hull for hull in hulls}
         events: list[ComplianceEvent] = []
+        shadow_changes = [
+            change
+            for change in changes
+            if change.kind != "warm_start"
+            and change.imo in in_service
+            and in_service[change.imo].is_shadow
+        ]
+        for change in shadow_changes:
+            self._windows.setdefault(change.imo, []).append(change.day)
 
-        for hull in hulls:
-            in_service[hull.imo] = hull
+        for hull in in_service.values():
             rng = derive_rng(self.seed, "compliance", day, hull.imo)
-            if rng.random() >= config.compliance_event_rate:
+            if rng.random() >= self.base_rate(hull.imo, day):
                 continue
             event_time = day_start + timedelta(seconds=rng.uniform(0, _SECONDS_PER_DAY))
             delay = timedelta(hours=self._delay_hours(rng))
@@ -194,10 +236,8 @@ class ComplianceStream:
                 )
             )
 
-        for change in changes:
-            changed = in_service.get(change.imo)
-            if changed is None or not changed.is_shadow:
-                continue
+        for change in shadow_changes:
+            changed = in_service[change.imo]
             rng = derive_rng(self.seed, "coupling", change.imo, change.day, change.new_mmsi)
             if rng.random() >= config.coupling_signal:
                 continue

@@ -179,17 +179,50 @@ def test_at_full_coupling_every_shadow_identity_change_has_a_matching_event() ->
     world, stream, released, changes = _run(config, 6)
     events = _all(released)
     shadow_changes = [c for c in changes if world.hull(c.imo).is_shadow]
-    assert shadow_changes
+    in_run = [c for c in shadow_changes if c.kind != "warm_start"]
+    assert in_run and len(in_run) < len(shadow_changes)
     for change in shadow_changes:
-        assert any(_matches(event, change) for event in events), change
+        # The day-0 end of the warm-start history is not coupled (D19).
+        matched = any(_matches(event, change) for event in events)
+        assert matched == (change.kind != "warm_start"), change
     # With the base rate at zero, every event is a coupled one, about a shadow hull.
     assert all(world.hull(stream.subject(event.event_id)).is_shadow for event in events)
 
 
-def test_a_higher_strength_only_adds_coupled_events() -> None:
-    weak = {e.event_id for e in _all(_run(replace(SMALL, coupling_signal=0.25), 6)[2])}
-    strong = {e.event_id for e in _all(_run(replace(SMALL, coupling_signal=0.5), 6)[2])}
-    assert weak < strong
+def test_a_higher_strength_adds_coupled_events_and_thins_only_after_changes() -> None:
+    """Within a seed the draws are shared: s moves thresholds, nothing else (D23)."""
+    weak_world, weak_stream, weak_released, _ = _run(replace(SMALL, coupling_signal=0.25), 8)
+    world, stream, released, changes = _run(replace(SMALL, coupling_signal=0.5), 8)
+    weak = {e.event_id: e for e in _all(weak_released)}
+    strong = {e.event_id: e for e in _all(released)}
+    in_run = [c for c in changes if c.kind != "warm_start" and world.hull(c.imo).is_shadow]
+    added = [strong[i] for i in strong.keys() - weak.keys()]
+    dropped = [weak[i] for i in weak.keys() - strong.keys()]
+    assert added and dropped
+    for event in added:
+        assert any(_matches(event, change) for change in in_run), event
+    window = stream.thinning_days
+    for event in dropped:
+        imo = weak_stream.subject(event.event_id)
+        day = (event.event_time - EPOCH) // timedelta(days=1)
+        assert any(c.imo == imo and c.day <= day < c.day + window for c in in_run), event
+
+
+@pytest.mark.parametrize("strength", [0.25, 0.5, 1.0])
+def test_thinning_takes_off_exactly_the_expected_coupled_event(strength: float) -> None:
+    """Spec 4.2: the rate is per hull-day, so a change's s expected coupled
+    events are taken off the base events of the W days from the change."""
+    config = replace(SMALL, coupling_signal=strength, compliance_event_rate=0.05)
+    hull = next(h for h in generate_fleet(1001, config).hulls if h.is_shadow)
+    stream = ComplianceStream(1001, config)
+    change = IdentityChange(3, hull.imo, "273000001", hull.mmsi, EPOCH + timedelta(days=3))
+    for day in range(60):
+        stream.generate_day(day, [hull], [change] if day == 3 else [])
+    window = stream.thinning_days
+    assert window == 20
+    rates = [stream.base_rate(hull.imo, day) for day in range(60)]
+    assert set(rates[:3] + rates[3 + window :]) == {0.05}
+    assert sum(rates[3 : 3 + window]) + strength == pytest.approx(window * 0.05)
 
 
 def _named_mmsis(remark: str) -> set[str]:
