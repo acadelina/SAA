@@ -74,6 +74,9 @@ class StreamRun:
     unpublished_compliance: int
     #: Days on which ``decide`` returned no plan, so nothing was inspected.
     skipped_days: tuple[int, ...] = ()
+    #: Hidden truth, for evaluation only (like ``day_counts``): the IMOs of
+    #: every shadow hull of the run. Never passed to ``decide``.
+    shadow_imos: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -161,4 +164,5 @@ def run_streams(
         day_counts=world.day_counts,
         unpublished_compliance=len(compliance.queued),
         skipped_days=tuple(skipped),
+        shadow_imos=world.shadow_imos(),
     )
