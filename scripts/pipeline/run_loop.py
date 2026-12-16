@@ -13,9 +13,14 @@ eligible hulls are known, the validator logs a ``short`` plan and raises
 ``PlanConflict`` (a stored plan with different content) cannot happen on the
 empty database a run starts from, so it stops the run.
 
-Methods: ``churn_rule`` (``run_day.plan_day``) or ``random`` (the random
+Methods: ``churn_rule`` (``run_day.plan_day``), ``random`` (the random
 picker over the eligible hulls the system has seen, the floor of plan
-Section 6).
+Section 6) or ``scorer`` (the risk scorer saved by
+``scripts/analysis/measure_scorer.py --save``, ranking on the feature service's
+features from the clean tables). The scorer is frozen; with
+``--retrain-day 15`` it is retrained on that day on its training rows plus the
+run's own outcomes stored so far, the drift condition of plan Section 5. A
+scorer refuses a seed it was trained on.
 
 The database and the Redis streams must start empty: the tables have no
 column for the seed or the run, so two runs in one database would mix. Use
@@ -24,6 +29,7 @@ seed; the script refuses to start otherwise.
 
 Usage:
     python -I scripts/pipeline/run_loop.py --seed 1001 --days 30 --method churn_rule
+    python -I scripts/pipeline/run_loop.py --seed 2001 --method scorer --model models/scorer-dev.txt
 
 Reads DATABASE_URL and REDIS_URL from the environment, or pass
 --database-url and --redis-url.
@@ -51,8 +57,13 @@ from shifting_hulls.plan_validator import (  # noqa: E402
     load_identities,
     load_ledger,
 )
-from shifting_hulls.plans import ShortPlanError, write_decision  # noqa: E402
+from shifting_hulls.plans import (  # noqa: E402
+    SCORER_SCORE_LABEL,
+    ShortPlanError,
+    write_decision,
+)
 from shifting_hulls.schemas import STREAMS  # noqa: E402
+from shifting_hulls.scorer import RiskScorer, load_labelled_rows, retrain_scorer  # noqa: E402
 from shifting_hulls.simrng import derive_rng  # noqa: E402
 from shifting_hulls.simulator import RedisStreamPublisher  # noqa: E402
 from shifting_hulls.simulator_config import SimulatorConfig, load_config  # noqa: E402
@@ -61,7 +72,7 @@ from shifting_hulls.stores import PostgresStore  # noqa: E402
 
 logger = logging.getLogger("run_loop")
 
-METHODS = ("churn_rule", "random")
+METHODS = ("churn_rule", "random", "scorer")
 
 _TABLES = ("clean_ais", "clean_compliance", "clean_results", "plans", "quarantine")
 
@@ -83,6 +94,41 @@ def churn_rule_decider(conn: psycopg.Connection, config: SimulatorConfig) -> Dec
         try:
             result = run_day.plan_day(
                 conn, day, config.inspection_budget, config.clean_cooldown_days
+            )
+        except ShortPlanError as error:
+            logger.warning("%s", error)
+            return None
+        return result.plan_id, result.decision.hulls
+
+    return decide
+
+
+def scorer_decider(
+    conn: psycopg.Connection,
+    config: SimulatorConfig,
+    seed: int,
+    scorer: RiskScorer,
+    retrain_day: int | None = None,
+) -> Decide:
+    """The risk scorer's plan for each day, made from the database like the churn rule's."""
+    scorer.check_unseen(seed)
+    current = scorer
+
+    def decide(day: int) -> Plan | None:
+        nonlocal current
+        if retrain_day is not None and day == retrain_day:
+            own = load_labelled_rows(conn, seed, day)
+            current = retrain_scorer(current, own, seed, day)
+            logger.info("day %d: retrained the scorer as %s", day, current.info.version)
+        try:
+            result = run_day.plan_day(
+                conn,
+                day,
+                config.inspection_budget,
+                config.clean_cooldown_days,
+                method=run_day.SCORER_METHOD,
+                rank=run_day.scorer_ranker(current),
+                score_label=SCORER_SCORE_LABEL,
             )
         except ShortPlanError as error:
             logger.warning("%s", error)
@@ -147,10 +193,17 @@ def run_loop(
     redis_url: str,
     database_url: str,
     group: str = "ingest",
+    *,
+    scorer: RiskScorer | None = None,
+    retrain_day: int | None = None,
 ) -> StreamRun:
     """Run the loop and return what it published; raise if storage is not empty."""
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}, got {method!r}")
+    if (method == "scorer") != (scorer is not None):
+        raise ValueError("a scorer is needed for the scorer method, and only for it")
+    if retrain_day is not None and method != "scorer":
+        raise ValueError("only the scorer method can be retrained")
     client: redis.Redis = redis.Redis.from_url(redis_url, decode_responses=True)
     publisher = RedisStreamPublisher(redis_url)
     source = RedisStreamSource(redis_url, group=group, consumer=f"{group}-loop")
@@ -165,11 +218,12 @@ def run_loop(
                     "a run needs an empty database and empty streams: " + "; ".join(problems)
                 )
             consumer = Consumer(source, store)
-            decide = (
-                churn_rule_decider(conn, config)
-                if method == "churn_rule"
-                else random_decider(conn, config, seed)
-            )
+            if scorer is not None:
+                decide = scorer_decider(conn, config, seed, scorer, retrain_day)
+            elif method == "churn_rule":
+                decide = churn_rule_decider(conn, config)
+            else:
+                decide = random_decider(conn, config, seed)
 
             def sync() -> None:
                 drain(source, consumer)
@@ -191,6 +245,10 @@ def main() -> None:
     parser.add_argument("--days", type=int, default=30, help="simulated days (default 30)")
     parser.add_argument("--method", choices=METHODS, default="churn_rule")
     parser.add_argument("--config", default=None, help="path to a simulator YAML config")
+    parser.add_argument("--model", default=None, help="scorer model file (--method scorer)")
+    parser.add_argument(
+        "--retrain-day", type=int, default=None, help="retrain the scorer on this day (drift)"
+    )
     parser.add_argument(
         "--redis-url", default=os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
     )
@@ -202,6 +260,8 @@ def main() -> None:
         raise SystemExit(
             "DATABASE_URL is not set (copy .env.example to .env, or pass --database-url)"
         )
+    if args.method == "scorer" and not args.model:
+        raise SystemExit("--method scorer needs --model (see scripts/analysis/measure_scorer.py)")
 
     try:
         run = run_loop(
@@ -211,6 +271,8 @@ def main() -> None:
             args.method,
             args.redis_url,
             args.database_url,
+            scorer=RiskScorer.load(args.model) if args.method == "scorer" else None,
+            retrain_day=args.retrain_day,
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc
