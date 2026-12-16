@@ -6,9 +6,14 @@ catches and replacements happen at the baseline rate. For each sweep value
 s (``text_signal = coupling_signal = s``, ``simulation_rules.md`` 4.3) it
 reports, separately for shadow and clean hulls:
 
-* events per hull-day (spec 4.2's s = 0 check: these must match);
-* the share of identity changes with a matching event (same IMO or MMSI,
-  published within 1 day; spec 2.2), which is the coupling channel;
+* events per hull-day (spec 4.2's s = 0 check: these must match), over all
+  hull-days and over the hulls whose thinning windows (W days from each
+  coupled change, D19) all close inside the run while the hull is in the
+  fleet. A hull caught, or a run ending, inside a window keeps the coupled
+  event's lead, so only the second figure should match at every s;
+* the share of in-run identity changes (churn and newcomers' entry
+  hand-overs) with a matching event (same IMO or MMSI, published within
+  1 day; spec 2.2), which is the coupling channel;
 * the share of hulls whose registry remark names one of their real prior
   MMSIs, which is the text channel, and the share with any remark.
 
@@ -45,6 +50,9 @@ def measure(seed: int, config: SimulatorConfig, days: int) -> dict[str, list[int
     rng = derive_rng(seed, "random-picker", 0)
     counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     subjects: set[str] = set()
+    hull_days: dict[str, int] = defaultdict(int)
+    hull_events: dict[str, int] = defaultdict(int)
+    change_days: dict[str, list[int]] = defaultdict(list)
 
     def tally(name: str, is_shadow: bool, amount: int = 1) -> None:
         counts[name][0 if is_shadow else 1] += amount
@@ -58,11 +66,16 @@ def measure(seed: int, config: SimulatorConfig, days: int) -> dict[str, list[int
         events = stream.generate_day(day, world.fleet.hulls, changes)
         for hull in world.fleet.hulls:
             tally("hull_days", hull.is_shadow)
+            hull_days[hull.imo] += 1
         for event in events:
             subjects.add(stream.subject(event.event_id))
+            hull_events[stream.subject(event.event_id)] += 1
             tally("events", world.hull(stream.subject(event.event_id)).is_shadow)
         for change in changes:
+            if change.kind == "warm_start":
+                continue  # Not coupled (D19); the column is about in-run changes.
             shadow = world.hull(change.imo).is_shadow
+            change_days[change.imo].append(change.day)
             tally("changes", shadow)
             # Events about a change are drawn on its day, so the day's events suffice.
             matched = any(
@@ -72,6 +85,16 @@ def measure(seed: int, config: SimulatorConfig, days: int) -> dict[str, list[int
             )
             tally("matched_changes", shadow, int(matched))
         world.end_day(day)
+
+    for imo, in_fleet in hull_days.items():
+        left = world.left_day(imo)
+        # The last day a hull draws events: its catch day, the day before its
+        # retirement, or the run's last day.
+        last = days - 1 if left is None else left - (world.caught_day(imo) is None)
+        is_shadow = world.hull(imo).is_shadow
+        if all(day + stream.thinning_days - 1 <= last for day in change_days[imo]) or not is_shadow:
+            tally("complete_hull_days", is_shadow, in_fleet)
+            tally("complete_events", is_shadow, hull_events[imo])
 
     for imo in subjects:
         hull = world.hull(imo)
@@ -94,7 +117,10 @@ def main() -> None:
     parser.add_argument("--days", type=int, default=30)
     args = parser.parse_args()
 
-    print("s     group   events/hull-day  matched changes (n)  remark names real prior  any remark")
+    print(
+        "s     group   events/hull-day  complete windows  matched changes (n)  "
+        "remark names real prior  any remark"
+    )
     for strength in SWEEP:
         config = replace(
             SimulatorConfig(),
@@ -110,6 +136,7 @@ def main() -> None:
         for index, group in ((0, "shadow"), (1, "clean")):
             print(
                 f"{strength:<5} {group:<7} {_share(total, 'events', 'hull_days', index):>15}  "
+                f"{_share(total, 'complete_events', 'complete_hull_days', index):>16}  "
                 f"{_share(total, 'matched_changes', 'changes', index):>8} "
                 f"({total['changes'][index]:>5})     "
                 f"{_share(total, 'true_identity_remark', 'hulls_with_events', index):>21}  "

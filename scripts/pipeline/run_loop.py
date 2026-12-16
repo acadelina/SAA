@@ -76,6 +76,14 @@ METHODS = ("churn_rule", "random", "scorer")
 
 _TABLES = ("clean_ais", "clean_compliance", "clean_results", "plans", "quarantine")
 
+#: Seconds a stream read may wait for Redis. The consumer service's 5 s
+#: default is there to notice a dead connection quickly; this loop is a batch
+#: job, and a Redis that stalls for a few seconds (an fsync of its append-only
+#: file on a freshly created Docker volume, for example) should slow it down,
+#: not fail it. A timed-out XREADGROUP may already have moved entries to the
+#: pending list, so retrying the read would lose them; waiting longer is safer.
+READ_TIMEOUT_S = 60.0
+
 
 def drain(source: RedisStreamSource, consumer: Consumer, count: int = 1000) -> int:
     """Consume every entry already in the streams; return how many were acknowledged."""
@@ -206,7 +214,9 @@ def run_loop(
         raise ValueError("only the scorer method can be retrained")
     client: redis.Redis = redis.Redis.from_url(redis_url, decode_responses=True)
     publisher = RedisStreamPublisher(redis_url)
-    source = RedisStreamSource(redis_url, group=group, consumer=f"{group}-loop")
+    source = RedisStreamSource(
+        redis_url, group=group, consumer=f"{group}-loop", socket_timeout=READ_TIMEOUT_S
+    )
     try:
         with (
             psycopg.connect(database_url, autocommit=True) as conn,
