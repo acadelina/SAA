@@ -93,6 +93,21 @@ done
 ```
 A default run publishes about 20 AIS messages per hull per day, so 30 days at N = 1000 is roughly 600,000 messages, each stored in its own transaction; a config with a lower `messages_per_hull_per_day` is much faster when AIS volume does not matter. What the compliance stream reveals at each strength is measured by `python -I scripts/analysis/measure_compliance_stream.py` (E8, in-process, no database).
 
+### Feature service and risk scorer
+
+`shifting_hulls.features` builds per-hull features as of the start of a day from data published before it: identity churn, AIS silences, ship type and compliance event counts and recency (D27). `load_features(conn, day)` computes them from `clean_ais` and `clean_compliance`; `StreamFeatureStore` computes the same features in process from the published stream records, and an integration test checks they are equal. The risk scorer (`shifting_hulls.scorer`, LightGBM) is trained only on the system's own inspection outcomes joined with the features each plan was made from (selective labels, D28). The split by time and by seed is checked in code, and a scorer refuses to score a seed it was trained on (D29). `tests/test_scorer_leakage.py` shows that the simulator's hidden labels cannot reach training.
+
+Train the scorer on the development seeds, measure it against the churn rule and the random picker (E10), and save the frozen scorer for the evaluation seeds:
+```sh
+.venv/bin/python -I scripts/analysis/measure_scorer.py --save models/scorer-dev.txt
+```
+It runs in process with 2 AIS messages per hull-day by default (`--messages 20` for the configured rate) and takes a few minutes. Then plan with it from the database, for one day or for a whole run; `--retrain-day 15` gives the drift condition, which retrains the scorer on day 15 on its own outcomes:
+```sh
+.venv/bin/python -I scripts/pipeline/run_day.py --day 3 --method scorer --model models/scorer-dev.txt
+.venv/bin/python -I scripts/pipeline/run_loop.py --seed 2001 --method scorer --model models/scorer-dev.txt
+```
+`models/` is not committed. The churn rule stays available as `--method churn_rule`, as the reference row.
+
 Integration tests exercise the real PostgreSQL and Redis through an isolated Docker Compose project. They use a unique project name and free host ports (override with `IT_REDIS_PORT` and `IT_POSTGRES_PORT`), apply `sql/001_init.sql`, and remove their containers and volumes when they finish:
 ```sh
 make test-integration
