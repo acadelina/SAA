@@ -37,6 +37,24 @@ Every number the Milestone 2 plan relies on, with where it came from and what li
 | NOAA shadow matches with a different MMSI | 25 of 26 hulls | Pilot script | Compared broadcast MMSI with the listed MMSI | Partly explained by time drift between the 2023 file and the current list |
 | Age gap, NOAA pilot file to sanctions snapshot | About 3 years | External | January 2023 file against a 15 Nov 2026 snapshot | Uses the snapshot date, not the date each designation was made |
 
+## Risk scorer on the simulator (E10, our own measurement)
+
+Development seeds 1001 to 1005, 30 days, default strength (`text_signal` = `coupling_signal` = 0.5), K = 20, N = 1000, in process (`python -I scripts/analysis/measure_scorer.py`, commit `5942ea4`, the merge of #13's final stream). Fast setting: 2 AIS messages per hull-day instead of 20 (the features use AIS only for identities, presence, ship type and silences). Each seed's scorer is trained on the other four seeds' selective labels of days 0 to 14 (churn-rule and random runs), then runs that seed for 30 days. Values are the mean over the 5 seeds with the SD between seeds. Compare with the pilot figures above (12.5, 9.4, 1.0 per day; AUC 0.84, implied 0.89): those come from one top-20 list on a fresh real cohort, these from 30 days of removal and replacement on the uncalibrated simulator (E5 still open), so only the ordering and the rough range compare.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Catches per 20 inspections (P), random picker | 1.08 (SD 0.10) | E10 | Random picker through the validator, 30 days | Matches E7's 1.07 |
+| P, churn rule | 3.60 (SD 0.44) | E10 | Top-K by distinct MMSIs among eligible hulls | Far below the pilot's 12.5: the simulator's churn signal is weaker than the pilot cohort's, which E5 has to settle |
+| P, scorer (frozen, leave one seed out) | 11.78 (SD 0.70) | E10 | Top-K by LightGBM risk score among eligible hulls | Beats the churn rule on every seed (10.8 to 12.6 against 3.1 to 4.0). Reverses the pilot's churn-above-scorer ordering |
+| P, scorer without ship type | 5.85 (SD 0.53) | E10 | Same, `is_tanker` dropped | About 70% of the scorer's lead over the churn rule is ship type (97% against 15% tankers, taken from the pilot cohort) |
+| P, scorer retrained on day 15 | 11.93 (SD 0.63) | E10 | Retrained on its own outcomes before day 15 (drift condition) | No adaptation on this branch yet, so there is no drift to recover; descriptive only |
+| P, scorer with the text hints | 11.94 (SD 0.50) | E10 | Sensitivity row; the scorer does not use text (spec 4.1) | The text channel adds about 0.16 here, within the seed spread |
+| Population AUC, churn rule | 0.829 (SD 0.033) | E10 | Mean per-day AUC over every hull the system held eligible on days 15 to 29 of each seed's random-picker run, against the hidden truth | Close to the pilot's 0.84 one-feature AUC |
+| Population AUC, scorer | 0.964 (SD 0.007) | E10 | Same population | Without ship type 0.875 (SD 0.021); with text hints 0.967; with listing events as extra positive labels 0.951, so listing labels stay off (D28) |
+| Selective AUC, churn rule and scorer | 0.736 and 0.964 | E10 | Over each seed's own inspected hulls, days 15 to 29, both label-collecting runs | Selective labels: only inspected hulls, chosen by the churn rule or at random |
+| Feature build and scoring of one day, in process | 169 ms median (max 336 ms) for 2,937 known hulls | E10 | Day 15 of seed 1001, 20 AIS messages per hull-day, 5 repeats | Known hulls include those that left; one machine (Windows, Python 3.13) |
+| Feature build and scoring of one day, PostgreSQL | 336 to 394 ms for 1,000 hulls | `tests/test_integration.py` | Day 10 of seed 1001, 20 messages per hull-day, about 200,000 `clean_ais` rows, 3 repeats | Docker PostgreSQL on the same machine; the daily cycle has minutes |
+
 ## Simulator design checks (our own computation, not data)
 
 These come from `scripts/analysis/check_simulator_design.py`, which is in the repo and reproducible.
