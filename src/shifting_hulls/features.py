@@ -28,10 +28,14 @@ their MMSI when the IMO is missing.
 **What is not a feature.** The system's own inspection outcomes are the
 training labels (``shifting_hulls.scorer``), never features. Port calls are not
 derivable: the simulator has no ports, and the plan dropped port arrivals
-anyway (Milestone 2 plan, Section 4). The two text-hint features are computed
+anyway (Milestone 2 plan, Section 4). Two groups of features are computed
 for the agent's tools and for sensitivity runs but are left out of
-:data:`MODEL_FEATURES`: free text and stream coupling are the information the
-agent may use and the scorer may not (``simulation_rules.md`` Section 4.1).
+:data:`MODEL_FEATURES`, because free text and the timing link between the two
+streams are the information the agent may use and the scorer may not
+(``simulation_rules.md`` Section 4.1): the text hints (:data:`TEXT_FEATURES`)
+and the event recency (:data:`RECENCY_FEATURES`). A coupled event follows an
+identity change within a day, and a newcomer's entry is one, so "an event
+in the last days" partly measures that link (E10, ``docs/decisions.md`` D27).
 
 **What this module may know.** Only published records. It reads no simulator
 module and none of the hidden truth; ``tests/test_scorer_leakage.py`` checks
@@ -97,8 +101,14 @@ FEATURE_NAMES: tuple[str, ...] = (
 #: Text hints: computed, but not used by the scorer (Section 4.1 of the spec).
 TEXT_FEATURES: tuple[str, ...] = ("has_remark", "remark_names_own_mmsi")
 
+#: Event recency: computed, but not used by the scorer, since it partly reads
+#: the coupling channel (Section 4.1 of the spec).
+RECENCY_FEATURES: tuple[str, ...] = ("events_30d", "days_since_last_event")
+
 #: The features the risk scorer is trained on.
-MODEL_FEATURES: tuple[str, ...] = tuple(f for f in FEATURE_NAMES if f not in TEXT_FEATURES)
+MODEL_FEATURES: tuple[str, ...] = tuple(
+    f for f in FEATURE_NAMES if f not in TEXT_FEATURES + RECENCY_FEATURES
+)
 
 
 def cutoff(day: int) -> datetime:
