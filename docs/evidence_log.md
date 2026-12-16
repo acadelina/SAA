@@ -55,6 +55,19 @@ Development seeds 1001 to 1005, 30 days, default strength (`text_signal` = `coup
 | Feature build and scoring of one day, in process | 169 ms median (max 336 ms) for 2,937 known hulls | E10 | Day 15 of seed 1001, 20 AIS messages per hull-day, 5 repeats | Known hulls include those that left; one machine (Windows, Python 3.13) |
 | Feature build and scoring of one day, PostgreSQL | 336 to 394 ms for 1,000 hulls | `tests/test_integration.py` | Day 10 of seed 1001, 20 messages per hull-day, about 200,000 `clean_ais` rows, 3 repeats | Docker PostgreSQL on the same machine; the daily cycle has minutes |
 
+The same script at s = 0 (`text_signal` = `coupling_signal` = 0) gave the scorer 11.26 against 11.78 at s = 0.5 with the same population AUC (0.967): the event-recency features partly read the coupling channel, because a coupled event follows a newcomer's entry. They were moved out of the scorer (D27) and the measurement repeated as E11.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| P, scorer without event recency, s = 0.5 | 11.27 (SD 0.75) | E11 | As E10, commit `d899a63`; the scorer's features are D27's list | This is the scorer the evaluation uses. Churn rule 3.60 and random 1.08 are unchanged (they read no compliance data) |
+| P, same scorer, s = 0 | 10.97 (SD 0.79) | E11 | Same, both strengths 0 | The scorer still gains 0.31 at s = 0.5, positive on all 5 seeds (0.14 to 0.53). Likely the all-time event counts of young hulls: #13 pays for a coupled event by thinning the next 20 days, so a shadow newcomer's events come early. Not established; for #13 and the spec to look at |
+| Population AUC, scorer without event recency | 0.968 at both s = 0.5 and s = 0 | E11 | As E10 | The ranking quality does not move with the strength |
+| P, scorer without ship type, s = 0.5 and s = 0 | 5.22 and 5.03 | E11 | `is_tanker` dropped | Ship type is worth about 6 of the scorer's 11.3 |
+| P, scorer plus the agent's features (text hints, event recency), s = 0.5 and s = 0 | 11.94 and 11.41 | E11 | Sensitivity row, not a method | At s = 0 these should be worth nothing; the +0.44 over the scorer is within the spread of differently trained models (paired SD 0.38 over 5 seeds) |
+| P, scorer retrained on day 15, s = 0.5 | 11.59 (SD 0.82) | E11 | Retrained on its own outcomes before day 15 | No adaptation on this branch, so no drift to recover |
+| Population AUC with listing events as extra positive labels | 0.924 | E11 | As E10 | Below the 0.968 without them, so they stay off (D28) |
+| Feature build and scoring of one day, in process | 167 ms median (max 370 ms) for 2,937 known hulls | E11 | As E10 | Same machine |
+
 ## Simulator design checks (our own computation, not data)
 
 These come from `scripts/analysis/check_simulator_design.py`, which is in the repo and reproducible.
