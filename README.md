@@ -95,9 +95,9 @@ A default run publishes about 20 AIS messages per hull per day, so 30 days at N 
 
 ### Feature service and risk scorer
 
-`shifting_hulls.features` builds per-hull features as of the start of a day from data published before it: identity churn, AIS silences, ship type and compliance event counts and recency (D27). `load_features(conn, day)` computes them from `clean_ais` and `clean_compliance`; `StreamFeatureStore` computes the same features in process from the published stream records, and an integration test checks they are equal. The risk scorer (`shifting_hulls.scorer`, LightGBM) is trained only on the system's own inspection outcomes joined with the features each plan was made from (selective labels, D28). The split by time and by seed is checked in code, and a scorer refuses to score a seed it was trained on (D29). `tests/test_scorer_leakage.py` shows that the simulator's hidden labels cannot reach training.
+`shifting_hulls.features` builds per-hull features as of the start of a day from data published before it: identity churn, AIS silences, ship type and compliance event counts (D27). Text hints and event recency are computed too, for the agent, but the scorer does not use them (spec 4.1). `load_features(conn, day)` computes them from `clean_ais` and `clean_compliance`; `StreamFeatureStore` computes the same features in process from the published stream records, and an integration test checks they are equal. The risk scorer (`shifting_hulls.scorer`, LightGBM) is trained only on the system's own inspection outcomes joined with the features each plan was made from (selective labels, D28). The split by time and by seed is checked in code, and a scorer refuses to score a seed it was trained on (D29). `tests/test_scorer_leakage.py` shows that the simulator's hidden labels cannot reach training.
 
-Train the scorer on the development seeds, measure it against the churn rule and the random picker (E10), and save the frozen scorer for the evaluation seeds:
+Train the scorer on the development seeds, measure it against the churn rule and the random picker (E10, E11), and save the frozen scorer for the evaluation seeds:
 ```sh
 .venv/bin/python -I scripts/analysis/measure_scorer.py --save models/scorer-dev.txt
 ```
