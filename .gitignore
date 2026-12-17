@@ -49,3 +49,6 @@ models/
 .DS_Store
 .idea/
 .vscode/
+
+# GitHub token file (never commit)
+.env.github
