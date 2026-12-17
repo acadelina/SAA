@@ -19,6 +19,7 @@ dependencies = [
 dev = [
     "ruff>=0.4",
     "mypy>=1.10",
+    "types-PyYAML",
 ]
 
 [tool.setuptools.packages.find]
