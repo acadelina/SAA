@@ -7,10 +7,12 @@ how many distinct MMSIs they have broadcast so far.
 
 This is a feature-service and risk-scorer stand-in, not the real system
 (Section 4 of the plan uses gradient-boosted features; this uses one raw
-count read straight from ``clean_ais``). It also knows nothing about
-eligibility, cooldowns or catches - that is the plan validator and the
-feedback loop, both later milestones (see
-``docs/specs/simulation_rules.md``).
+count read straight from ``clean_ais``). It ranks every hull it has seen;
+removing caught hulls and hulls on cooldown is the plan validator's job
+(``shifting_hulls.plan_validator``).
+
+The random picker (``pick_random``) is the floor from the same section:
+K hulls drawn uniformly from the eligible ones.
 
 Identity is approximated by IMO. The simulator keeps a hull's IMO fixed and
 only churns its MMSI (``simulator_ais``), so grouping ``clean_ais`` rows by
@@ -22,6 +24,8 @@ reliable IMO is the resolver's job (also a later milestone).
 
 from __future__ import annotations
 
+import random
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -52,3 +56,14 @@ def rank_by_churn(conn: psycopg.Connection, before: datetime) -> list[RankedHull
         (before,),
     ).fetchall()
     return [RankedHull(imo=imo, score=float(churn)) for imo, churn in rows]
+
+
+def pick_random(eligible: Iterable[str], budget: int, rng: random.Random) -> list[str]:
+    """The random baseline: ``budget`` distinct hulls drawn uniformly from ``eligible``.
+
+    ``eligible`` is sorted and deduplicated first, so the draw depends only on
+    the set of eligible hulls and on ``rng``, not on the order they came in.
+    Returns fewer hulls only when fewer are eligible.
+    """
+    pool = sorted(set(eligible))
+    return rng.sample(pool, min(budget, len(pool)))

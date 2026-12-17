@@ -3,11 +3,11 @@
 Defaults match the notation and calibration sections of
 ``docs/specs/simulation_rules.md`` (N = 1000 hulls, 5% shadow at day 0) and
 the measured marginals in Section 2 and Section 5 of the Milestone 2 plan:
-MMSI churn, concurrent MMSIs and the Danish AIS missing-field rates. Only the
-fleet and the AIS stream are configured here. Compliance events, inspection
-feedback, hull adaptation and the signal-strength channels are later
-milestones and are not modelled by this file or by ``simulator_fleet`` /
-``simulator_ais``.
+MMSI churn, concurrent MMSIs and the Danish AIS missing-field rates. The
+fleet, the AIS stream and the inspection rules of ``simulation_rules.md``
+Section 1 (``simulator_world``) are configured here. Compliance events, hull
+adaptation and the signal-strength channels are later milestones and are not
+modelled yet.
 
 Every field has a default so ``SimulatorConfig()`` alone is a valid
 configuration; a YAML file only needs to list the values it overrides.
@@ -168,6 +168,65 @@ class SimulatorConfig:
     def n_shadow(self) -> int:
         """Number of shadow hulls at day 0, rounded to the nearest whole hull."""
         return round(self.n_hulls * self.shadow_fraction)
+
+    # Inspections, catches and cooldown (simulation_rules.md Section 1, and
+    # the config sketch in Section 3.3). Kept in one block, after the fleet
+    # and AIS settings, and checked by ``__post_init__``.
+    #
+    # K, the number of hulls in every daily plan (Notation).
+    inspection_budget: int = 20
+    # What happens to a caught shadow hull (Section 1.2). Only
+    # "remove_and_replace" is supported; anything else is rejected.
+    caught_shadow_action: str = "remove_and_replace"
+    # Days from a catch on day d to the replacement's entry, before the
+    # decision on day d + delay (Sections 1.2 and 1.4). At least 1.
+    replacement_delay_days: int = 1
+    # A clean hull inspected on day d is eligible again from day d + this
+    # (Section 1.3). 0 means no cooldown.
+    clean_cooldown_days: int = 7
+    # Clean turnover (Section 1.2, changed 13 Dec 2026, proposed). With
+    # "matched", each day's catches also retire (N - S) / S clean hulls per
+    # catch, chosen at random, and new clean hulls enter alongside the
+    # shadow replacements, so newcomers are shadow at the fleet's base rate
+    # S / N. "none" brings in shadow replacements only, which makes every
+    # newcomer a shadow hull; keep it for sensitivity runs.
+    clean_turnover: str = "matched"
+
+    def __post_init__(self) -> None:
+        _check_inspection_settings(self)
+
+
+#: The only value of ``caught_shadow_action`` the spec allows (Section 1.2).
+SUPPORTED_CAUGHT_SHADOW_ACTIONS: tuple[str, ...] = ("remove_and_replace",)
+
+#: Values of ``clean_turnover``; the first is the default.
+SUPPORTED_CLEAN_TURNOVER: tuple[str, ...] = ("matched", "none")
+
+
+def _require_int(name: str, value: object, minimum: int) -> None:
+    # bool is a subclass of int, and YAML turns "yes" into True.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    if value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}, got {value}")
+
+
+def _check_inspection_settings(config: SimulatorConfig) -> None:
+    """Reject inspection settings the rules in Section 1 do not define."""
+    if config.caught_shadow_action not in SUPPORTED_CAUGHT_SHADOW_ACTIONS:
+        raise ValueError(
+            f"caught_shadow_action {config.caught_shadow_action!r} is not supported; "
+            f"the only supported value is {SUPPORTED_CAUGHT_SHADOW_ACTIONS[0]!r} "
+            "(simulation_rules.md 1.2)"
+        )
+    if config.clean_turnover not in SUPPORTED_CLEAN_TURNOVER:
+        raise ValueError(
+            f"clean_turnover {config.clean_turnover!r} is not supported; "
+            f"use one of {', '.join(SUPPORTED_CLEAN_TURNOVER)}"
+        )
+    _require_int("inspection_budget", config.inspection_budget, 1)
+    _require_int("replacement_delay_days", config.replacement_delay_days, 1)
+    _require_int("clean_cooldown_days", config.clean_cooldown_days, 0)
 
 
 def load_config(path: str | Path | None) -> SimulatorConfig:

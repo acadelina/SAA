@@ -72,9 +72,6 @@ CREATE TABLE IF NOT EXISTS quarantine (
 
 -- One row per daily decision. method identifies which ranker produced it
 -- (e.g. 'churn_rule' for the crude Week 2 scorer, later 'scorer' or 'agent').
--- There is no feedback or eligibility filtering yet: the plan validator,
--- cooldown and catch/replacement rules are later milestones
--- (docs/specs/simulation_rules.md).
 CREATE TABLE IF NOT EXISTS plans (
     plan_id TEXT PRIMARY KEY,
     day INTEGER NOT NULL,
@@ -82,6 +79,21 @@ CREATE TABLE IF NOT EXISTS plans (
     budget INTEGER NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Every plan passes the plan validator (shifting_hulls.plan_validator).
+-- status is 'accepted' for a valid plan that was executed, 'rejected' for an
+-- invalid plan that was not, and 'fallback' for the scorer's top-K executed
+-- in its place (docs/specs/simulation_rules.md 1.3), or 'short' for a fallback
+-- that could not be filled to K and was not executed. detail holds a rejected
+-- plan's items and the validator's reasons, or the plan id a fallback
+-- replaces. Added with ALTER so an existing database picks them up too.
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'accepted';
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS detail JSONB;
+-- Dropped and re-added so a rerun of this file, or a later change to the
+-- list, leaves exactly one constraint.
+ALTER TABLE plans DROP CONSTRAINT IF EXISTS plans_status_check;
+ALTER TABLE plans ADD CONSTRAINT plans_status_check
+    CHECK (status IN ('accepted', 'rejected', 'fallback', 'short'));
 
 CREATE TABLE IF NOT EXISTS plan_items (
     plan_id TEXT NOT NULL REFERENCES plans (plan_id),

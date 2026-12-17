@@ -48,6 +48,60 @@ is never removed and is never replaced. Fleet size N stays constant. The single
 supported value is `caught_shadow_action: remove_and_replace`. A sensitivity
 run may raise `replacement_delay_days`; the rules below then still hold.
 
+*Clarification (Dec 2026, issue #12).* The text above left four points open;
+the code follows these readings.
+
+- "Same distribution" covers every draw a day-0 shadow hull gets, not only the
+  history: identity, ship type, the chance of a second concurrent MMSI, age,
+  prior MMSIs and AIS behaviour.
+- The warm start is anchored at entry. The replacement's newest prior identity
+  hands over to its current MMSI at the start of day d + 1, as a day-0 hull's
+  does at day 0, and that history is published before the decision on d + 1.
+- The n-th replacement of a run is drawn from the run seed and n alone, so it
+  is the same hull whichever method made the catch (Section 6.1, same
+  exogenous draws within a seed).
+- A caught hull still sends AIS on the day it is caught; it leaves at the end
+  of that day. With `replacement_delay_days` above 1 the active fleet is N
+  minus the replacements still pending, and returns to N when they enter.
+
+*Changed 13 Dec 2026 (issue #12): Proposed, see `docs/decisions.md` D15.
+Needs explicit team approval; it changes "a clean hull is never removed and
+is never replaced" above.* **Matched clean turnover.** With replacement
+alone, every hull that enters mid-run is shadow. A label-blind picker that
+inspects "hulls not seen before" first scored P = 8.1 to 9.9 on the
+development seeds, against about 1.1 for random, and a scorer could learn
+"new in the data means shadow" with no hidden data reaching training. So,
+with `clean_turnover: matched` (the default):
+
+- On a day with c catches, (N - S) / S clean hulls per catch also leave the
+  fleet (19 at the defaults). The fractional part is carried to the next
+  catch, so the long-run ratio is exact. They are drawn uniformly from the
+  clean hulls in service, from a random stream keyed on the run seed and the
+  day, so two methods with the same catches so far retire the same hulls.
+  Methods with different catch counts retire different hulls; that part of
+  the draw cannot be paired.
+- A retired clean hull leaves at once, like a caught one: its history stays,
+  it sends no AIS from that day on, and it is never replaced under its own
+  IMO. The system is not told; it sees only the silence (Section 1.3).
+- One new clean hull per retired hull enters with the shadow replacements,
+  before the decision on day d + 1, drawn like a day-0 clean hull and
+  warm-started and anchored at entry like a replacement. The n-th clean
+  newcomer of a run depends on the seed and n alone.
+- Every hull, day-0 or newcomer, also sends a few messages under its current
+  MMSI during the day before it enters, so whether a hull is visible before
+  its first decision does not depend on its label.
+- Newcomers enter in a seeded random order, and every batch the simulator
+  publishes (warm start, newcomer history, a day's AIS) is sorted by
+  timestamp and MMSI, so the order of messages on the stream says nothing
+  about which newcomers are shadow.
+
+Newcomers are then shadow at the base rate S / N, N and S stay constant, and
+the only label signal a newcomer carries is the one a day-0 hull carries: its
+warm-start history. `clean_turnover: none` restores the rule above and is for
+sensitivity runs only. Turnover replaces some cooldown-blocked clean hulls by
+eligible ones, so the random baseline drops slightly: 1.09 per day at a
+7-day cooldown, from 1.12 (Section 1.3).
+
 **Why this rule.** A fixed pool of 50 shadow hulls cannot support 600
 inspection slots over 30 days. Unique catches would stop after about 50
 catches, and the metric would collapse in the last two thirds of every run.
@@ -88,6 +142,33 @@ same hull twice is invalid. The plan validator rejects it, and the system falls
 back to the scorer's top-K for that day (Section 3.1 of the Milestone 2 plan).
 The invalid plan and the fallback are logged.
 
+*Clarification (Dec 2026, issue #12).* "Cannot be inspected again for 7
+days" means a clean hull inspected on day d is eligible again from day d + 7,
+so two inspections of one clean hull are at least 7 days apart. This is the
+convention `scripts/analysis/check_simulator_design.py` uses for the figures
+above. A plan is also invalid if it does not name exactly K hulls, or if it
+names an identifier the system cannot link to a hull. The validator works
+from what the running system knows (Section 1.1), not from the hidden table:
+a hull with a `shadow` outcome has left the fleet, and a hull with a `clean`
+outcome is on cooldown. A clean hull retired by the matched turnover (Section
+1.2) is never inspected, so the system can tell it left only from AIS: a hull
+that sent no AIS during the 3 days before the decision is treated as having
+left the fleet (Proposed, D12). Three days, not one, because live hulls can
+be silent for a whole day. Within those days a plan may still name a retired
+hull. The validator cannot know, so the plan is valid; the simulator then
+inspects the hull like any clean hull it no longer has at sea: the outcome is
+`clean`, the slot is used, the hull goes on cooldown, and the day's
+`inspected_retired` count records it. A test checks, every day of a run, that
+the system's view agrees with the hidden state on every hull it knows except
+for two lags it cannot avoid: a retired hull looks live for up to 2 days after
+it left, and a newcomer whose few pre-entry messages all lacked an IMO is not
+yet linked to its current MMSI on its entry day.
+
+*Changed 13 Dec 2026 (issue #12): Proposed, see D15.* With matched clean
+turnover the random baseline over 30 days is 1.09 catches per day at a 7-day
+cooldown (1.30 at 30 days) in `check_simulator_design.py`; the 1.12 and 1.43
+above are the figures without turnover.
+
 ### 1.4 When the shadow pool is temporarily small
 
 With the default replacement delay of 1 day, replacements arrive before the next
@@ -110,6 +191,13 @@ The agent inspects hulls, not identifiers. If one hull appears under two MMSIs
 on the same day, it is still one hull and one outcome. Picking both identities
 in one plan is a duplicate and makes the plan invalid. The identity resolver
 exists to join those records before a plan is submitted.
+
+*Clarification (Dec 2026, issue #12).* A plan item may name a hull by IMO or
+by MMSI. The validator links an MMSI to a hull only through AIS records the
+system has stored that carry both the MMSI and the IMO. Two items that link
+to the same hull, two MMSIs or an MMSI and the IMO, are a duplicate. An MMSI
+the system has seen with more than one IMO cannot be linked and makes the
+plan invalid rather than being guessed at.
 
 ---
 
@@ -263,6 +351,7 @@ inspection:
   caught_shadow_action: remove_and_replace
   replacement_delay_days: 1
   replacement_warm_start: true
+  clean_turnover: matched         # proposed 13 Dec 2026, Section 1.2
   clean_cooldown_days: 7          # measured baseline in Section 1.3
   shadow_cooldown_days: 0        # caught hulls leave before they could return
   invalid_plan_fallback: scorer_top_k

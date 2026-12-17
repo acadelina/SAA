@@ -16,10 +16,12 @@ a run. ``simulator_history`` turns this history into AIS messages dated before
 day 0, and the same sampler is what the replacement rule uses for a hull that
 enters mid-run.
 
-Catches, replacement, cooldown, hull adaptation and the compliance and
-inspection-result streams are later milestones and are not modelled here;
-this module only builds the day-0 state that the AIS stream (``simulator_ais``)
-reads and mutates one simulated day at a time.
+This module builds the day-0 state that the AIS stream (``simulator_ais``)
+reads and mutates one simulated day at a time, and the single shadow hull
+that replaces a caught one (``generate_replacement``). When a replacement
+enters, and everything else about catches and cooldown, is decided by
+``simulator_world``. Hull adaptation and the compliance and
+inspection-result streams are not modelled here.
 """
 
 from __future__ import annotations
@@ -123,8 +125,8 @@ def sample_identity_history(
 ) -> IdentityHistory:
     """Draw an age and the prior MMSIs for a hull of the given kind.
 
-    Used for every hull of the day-0 fleet and, when the replacement rule
-    arrives, for each hull that enters mid-run: the spec requires both to be
+    Used for every hull of the day-0 fleet and for each replacement hull that
+    enters mid-run (``generate_replacement``): the spec requires both to be
     drawn from the same distribution, so both go through this function.
 
     ``used_mmsi`` is the shared pool of identifiers already taken; the retired
@@ -150,6 +152,40 @@ def _ship_type(rng: random.Random, is_shadow: bool, config: SimulatorConfig) -> 
     return rng.choice(OTHER_SHIP_TYPES)
 
 
+def _new_hull(
+    rng: random.Random,
+    is_shadow: bool,
+    config: SimulatorConfig,
+    used_mmsi: set[str],
+    used_imo: set[str],
+) -> Hull:
+    """Draw one hull's identity, type and day-0 motion state, without history.
+
+    The order of the draws is fixed: the day-0 fleet of a given seed depends
+    on it, so a change here changes every fleet that was ever generated.
+    """
+    secondary = (
+        random_mmsi(rng, used_mmsi)
+        if rng.random() < config.concurrent_mmsi_rate
+        else None
+    )
+    return Hull(
+        imo=random_imo(rng, used_imo),
+        mmsi=random_mmsi(rng, used_mmsi),
+        secondary_mmsi=secondary,
+        name=random_name(rng),
+        flag=random_flag(rng),
+        call_sign=random_call_sign(rng),
+        ship_type=_ship_type(rng, is_shadow, config),
+        is_shadow=is_shadow,
+        lat=rng.uniform(-60.0, 60.0),
+        lon=rng.uniform(-180.0, 180.0),
+        sog=rng.uniform(0.0, 18.0),
+        cog=rng.uniform(0.0, 360.0),
+        draft=rng.uniform(4.0, 16.0),
+    )
+
+
 def generate_fleet(seed: int, config: SimulatorConfig | None = None) -> Fleet:
     """Build a deterministic day-0 fleet of ``config.n_hulls`` hulls.
 
@@ -167,30 +203,10 @@ def generate_fleet(seed: int, config: SimulatorConfig | None = None) -> Fleet:
     shadow_flags = [True] * n_shadow + [False] * (config.n_hulls - n_shadow)
     rng.shuffle(shadow_flags)
 
-    hulls: list[Hull] = []
-    for is_shadow in shadow_flags:
-        secondary = (
-            random_mmsi(rng, used_mmsi)
-            if rng.random() < config.concurrent_mmsi_rate
-            else None
-        )
-        hulls.append(
-            Hull(
-                imo=random_imo(rng, used_imo),
-                mmsi=random_mmsi(rng, used_mmsi),
-                secondary_mmsi=secondary,
-                name=random_name(rng),
-                flag=random_flag(rng),
-                call_sign=random_call_sign(rng),
-                ship_type=_ship_type(rng, is_shadow, config),
-                is_shadow=is_shadow,
-                lat=rng.uniform(-60.0, 60.0),
-                lon=rng.uniform(-180.0, 180.0),
-                sog=rng.uniform(0.0, 18.0),
-                cog=rng.uniform(0.0, 360.0),
-                draft=rng.uniform(4.0, 16.0),
-            )
-        )
+    hulls = [
+        _new_hull(rng, is_shadow, config, used_mmsi, used_imo)
+        for is_shadow in shadow_flags
+    ]
 
     # Warm start, in a second pass so the draws above are exactly what they
     # were before this existed: a fleet generated from a given seed keeps the
@@ -206,3 +222,40 @@ def generate_fleet(seed: int, config: SimulatorConfig | None = None) -> Fleet:
         hull.prior_mmsis = history.prior_mmsis
 
     return Fleet(seed=seed, hulls=hulls)
+
+
+def generate_replacement(
+    seed: int,
+    index: int,
+    config: SimulatorConfig,
+    used_mmsi: set[str],
+    used_imo: set[str],
+    *,
+    is_shadow: bool = True,
+) -> Hull:
+    """Build the ``index``-th newcomer of a run of one kind (0 for the first).
+
+    By default this is a shadow replacement for a caught hull. With
+    ``is_shadow=False`` it is a clean newcomer from the matched clean turnover
+    (``simulator_world``). Either way it is a new hull with a new IMO, drawn
+    exactly like a day-0 hull of the same kind: the same identity, type and
+    motion draws (``_new_hull``) and the same warm-start sampler, seeded the
+    same way as on day 0 (``simulation_rules.md`` Section 1.2).
+
+    The draws depend only on ``(seed, kind, index)``, not on which hull left
+    or which method was running. So the n-th newcomer of each kind is the same
+    hull for every method, which keeps the exogenous draws paired across
+    methods as Section 6.1 asks. Shadow and clean newcomers use separate
+    streams. ``used_mmsi`` and ``used_imo`` must hold every identifier already
+    issued in the run, retired ones included; the new identifiers are reserved
+    in them.
+    """
+    stream = "replacement" if is_shadow else "clean-newcomer"
+    rng = derive_rng(seed, stream, index)
+    hull = _new_hull(rng, is_shadow, config, used_mmsi, used_imo)
+    history = sample_identity_history(
+        derive_rng(seed, "warm-start", hull.imo), is_shadow, config, used_mmsi
+    )
+    hull.age_years = history.age_years
+    hull.prior_mmsis = history.prior_mmsis
+    return hull

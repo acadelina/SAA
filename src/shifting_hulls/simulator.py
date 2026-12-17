@@ -12,8 +12,11 @@ from the first day.
 This closes the AIS half of "simulator reaches the database" (Week 2's
 done-when in the Milestone 2 plan): run this, then run the consumer
 (``python -m shifting_hulls.consumer``), and simulated AIS rows land in
-``clean_ais``. The compliance and inspection-result streams, and the daily
-decision loop that reacts to inspections, are later milestones.
+``clean_ais``. This command runs the fleet without inspections. The rules
+that react to a plan (catches, replacement, cooldown) are in
+``simulator_world``; publishing their outcomes on the inspection-result
+stream, the compliance stream and the daily decision loop are later
+milestones.
 """
 
 from __future__ import annotations

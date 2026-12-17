@@ -26,8 +26,10 @@ What is modelled, all from plan Section 2.2 and
   defined", which is what a receiver sees for a vessel that is not reporting
   it, rather than by omitting the field.
 
-Compliance events, inspection feedback and hull adaptation are later
-milestones and are not generated here.
+Compliance events and hull adaptation are later milestones and are not
+generated here. Inspections and catches are ``simulator_world``'s job: a
+caught hull is removed from ``fleet.hulls``, so this module never emits AIS
+for it again.
 """
 
 from __future__ import annotations
@@ -178,9 +180,8 @@ def generate_day(
 
     Mutates ``fleet`` in place (current MMSI, position, speed, course), so
     this must be called once per day, in increasing day order, for a given
-    fleet. Messages are returned sorted by timestamp within each hull but not
-    interleaved across hulls; callers that need one global time order should
-    sort the result.
+    fleet. Messages are returned in one global order, by timestamp and then
+    MMSI (:func:`in_label_free_order`), not grouped by hull.
     """
     config = config or SimulatorConfig()
     _check_noise_config(config)
@@ -218,4 +219,15 @@ def generate_day(
             mmsi = _active_mmsi_for_message(hull, rng)
             messages.append(make_message(hull, ts, lat, lon, mmsi, rng, config))
 
-    return messages
+    return in_label_free_order(messages)
+
+
+def in_label_free_order(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Sort a batch by timestamp, then MMSI, so its order says nothing about labels.
+
+    A batch is published to the stream in list order. Grouped by hull, it
+    would follow the order of ``fleet.hulls``, where newcomers are appended
+    after the hulls already in service; sorting removes that and any other
+    hull ordering from what the system can see.
+    """
+    return sorted(messages, key=lambda m: (str(m["ts"]), str(m["mmsi"])))

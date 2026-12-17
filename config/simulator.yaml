@@ -81,3 +81,15 @@ history_messages_per_mmsi: 4
 draft_missing_rate: 0.205
 nav_status_missing_rate: 0.088
 imo_missing_rate: 0.369
+
+# Inspections, catches and cooldown (simulation_rules.md Section 1).
+# inspection_budget is K. caught_shadow_action accepts only
+# remove_and_replace. A clean hull inspected on day d is eligible again from
+# day d + clean_cooldown_days. clean_turnover: matched retires and replaces
+# (N - S) / S clean hulls per catch so newcomers carry the base rate S / N
+# (proposed, see docs/decisions.md D15); none is for sensitivity runs only.
+inspection_budget: 20
+caught_shadow_action: remove_and_replace
+replacement_delay_days: 1
+clean_cooldown_days: 7
+clean_turnover: matched

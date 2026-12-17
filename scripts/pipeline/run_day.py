@@ -1,42 +1,62 @@
-"""Week 2's thin vertical slice: turn one simulated day's AIS data into a logged plan.
+"""Turn one simulated day's data into a validated, logged plan.
 
 Reads ``clean_ais`` (written by the ingestion consumer from the simulator's
-AIS stream), ranks hulls with the churn-rule baseline, and writes the top-K
-as a plan row. This is a crude stand-in for the feature service and risk
-scorer (Section 4 of the Milestone 2 plan) and skips the feedback loop
-entirely - no eligibility, cooldown or catch/replacement logic yet (see
-``docs/specs/simulation_rules.md``). It only proves that one simulated day
-can produce a logged plan end to end.
+AIS stream) and ``clean_results`` (the inspection outcomes), ranks hulls with
+the churn-rule baseline, and writes the top-K eligible hulls as a plan row.
+The churn rule is a crude stand-in for the feature service and risk scorer
+(Section 4 of the Milestone 2 plan).
+
+Every plan goes through the plan validator (``shifting_hulls.plan_validator``),
+on the path the agent's ``submit_inspection_plan`` will use. Eligibility
+comes only from what the system has seen: a hull with a ``shadow`` outcome
+has left the fleet, a hull with a ``clean`` outcome is on cooldown for
+``clean_cooldown_days`` (``docs/specs/simulation_rules.md`` Section 1), and a
+hull that sent no AIS during the day before the decision is treated as
+having left the fleet (matched clean turnover retires hulls the system never
+inspected). An invalid plan is logged and replaced by the churn rule's
+eligible top-K. Sending the plan to the simulator and publishing the results
+are the daily cycle's job, not this script's.
 
 Usage:
     python -I scripts/pipeline/run_day.py --day 0 --budget 20
 
 Reads DATABASE_URL from the environment (see .env.example), or pass
---database-url explicitly.
+--database-url explicitly. ``--config`` takes the K and the cooldown from a
+simulator YAML config; without it the defaults apply (K = 20, 7 days).
 
 **Day convention.** A plan for day ``d`` is built from the fleet as it stood
 at the end of day ``d - 1``: ``clean_ais`` rows are included only when
-``ts < EPOCH + d`` (``history_cutoff``). The day being planned is never in
-its own window, so the ranker cannot see the day it is scored on. This is the
-convention in ``simulation_rules.md`` Section 1.2, where a replacement enters
-"before the decision on day d + 1". With no history loaded, day 0 has nothing
-to rank, which is why the simulator publishes the warm-start records before
-day 0 (``simulator_history``).
+``ts < EPOCH + d`` (``history_cutoff``), and inspection results only for days
+before ``d``. The day being planned is never in its own window, so the ranker
+cannot see the day it is scored on. This is the convention in
+``simulation_rules.md`` Section 1.2, where a replacement enters "before the
+decision on day d + 1". With no history loaded, day 0 has nothing to rank,
+which is why the simulator publishes the warm-start records before day 0
+(``simulator_history``).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import psycopg
 
-from shifting_hulls.baselines import rank_by_churn
-from shifting_hulls.plans import write_plan
+from shifting_hulls.baselines import RankedHull, rank_by_churn
+from shifting_hulls.plan_validator import (
+    PlanDecision,
+    decide_plan,
+    eligible_top_k,
+    load_identities,
+    load_ledger,
+)
+from shifting_hulls.plans import ShortPlanError, write_decision
 from shifting_hulls.simulator_ais import EPOCH
+from shifting_hulls.simulator_config import load_config
 
-DEFAULT_BUDGET = 20
+METHOD = "churn_rule"
 
 
 def history_cutoff(day: int) -> datetime:
@@ -50,6 +70,46 @@ def history_cutoff(day: int) -> datetime:
     return EPOCH + timedelta(days=day)
 
 
+@dataclass(frozen=True)
+class DayPlan:
+    """What ``plan_day`` did: the executed plan id, the decision and the ranking."""
+
+    plan_id: str
+    decision: PlanDecision
+    ranked: list[RankedHull]
+    eligible: int
+
+
+def plan_day(
+    conn: psycopg.Connection, day: int, budget: int, clean_cooldown_days: int
+) -> DayPlan:
+    """Rank, validate and store the churn rule's plan for ``day``.
+
+    Raises ``ShortPlanError`` after logging, when fewer than ``budget``
+    eligible hulls are known and no plan can be executed.
+    """
+    before = history_cutoff(day)
+    identities = load_identities(conn, before)
+    ledger = load_ledger(conn, day, clean_cooldown_days, before=before, identities=identities)
+    ranked = rank_by_churn(conn, before)
+    ranked_imos = [hull.imo for hull in ranked]
+
+    proposed = eligible_top_k(day, ranked_imos, budget=budget, ledger=ledger)
+    decision = decide_plan(
+        day, proposed, ranked_imos, budget=budget, ledger=ledger, identities=identities
+    )
+    plan_id = write_decision(
+        conn,
+        decision,
+        method=METHOD,
+        fallback_method=METHOD,
+        budget=budget,
+        scores={hull.imo: hull.score for hull in ranked},
+    )
+    eligible = sum(1 for imo in ranked_imos if ledger.is_eligible(imo, day))
+    return DayPlan(plan_id=plan_id, decision=decision, ranked=ranked, eligible=eligible)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -58,7 +118,10 @@ def main() -> None:
         required=True,
         help="simulated day to plan for; the plan uses data from before this day",
     )
-    parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="K, hulls per plan")
+    parser.add_argument(
+        "--budget", type=int, default=None, help="K, hulls per plan (default: from the config)"
+    )
+    parser.add_argument("--config", default=None, help="path to a simulator YAML config")
     parser.add_argument(
         "--database-url", default=os.environ.get("DATABASE_URL"), help="PostgreSQL DSN"
     )
@@ -67,21 +130,31 @@ def main() -> None:
         raise SystemExit(
             "DATABASE_URL is not set (copy .env.example to .env, or pass --database-url)"
         )
+    config = load_config(args.config)
+    budget = args.budget if args.budget is not None else config.inspection_budget
 
-    before = history_cutoff(args.day)
     with psycopg.connect(args.database_url, autocommit=True) as conn:
-        ranked = rank_by_churn(conn, before)
-        plan_id = write_plan(conn, args.day, "churn_rule", args.budget, ranked)
+        try:
+            result = plan_day(conn, args.day, budget, config.clean_cooldown_days)
+        except ShortPlanError as error:
+            print(f"{error}; the rejected plan was:")
+            for reason in error.decision.reasons:
+                print(f"  - {reason}")
+            raise SystemExit(1) from error
 
-    written = min(args.budget, len(ranked))
+    decision = result.decision
     print(
-        f"day {args.day}: wrote plan {plan_id!r} with {written} hull(s) "
-        f"(ranked {len(ranked)} total)"
+        f"day {args.day}: wrote plan {result.plan_id!r} with {len(decision.hulls)} hull(s) "
+        f"(ranked {len(result.ranked)}, eligible {result.eligible})"
     )
-    if not ranked:
+    if decision.fell_back:
+        print("the proposed plan was rejected and the fallback was used:")
+        for reason in decision.reasons:
+            print(f"  - {reason}")
+    if not result.ranked:
         print(
-            f"no clean_ais rows before {before.isoformat()}: run the simulator "
-            "with its warm-start history, or plan a later day"
+            f"no clean_ais rows before {history_cutoff(args.day).isoformat()}: run the "
+            "simulator with its warm-start history, or plan a later day"
         )
 
 

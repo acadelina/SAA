@@ -8,7 +8,11 @@ It answers three questions the spec depends on:
    replacement keeps the shadow pool at S = 50, but the cooldown removes
    inspected clean hulls from the eligible set, so the shadow share among
    eligible hulls rises during a run. That makes later days easier, not
-   harder, and the random baseline above 1.0 per day.
+   harder, and the random baseline above 1.0 per day. With matched clean
+   turnover (simulation_rules.md 1.2 as changed on 13 Dec 2026, proposed),
+   each catch also replaces (N - S) / S random clean hulls with fresh ones,
+   which frees some cooled-down slots; the second set of figures shows how
+   much that moves the baseline.
 2. How many MMSI changes does the real churn rate produce in 30 days? At
    0.65 new MMSIs per hull-year, a within-run churn count is close to zero,
    so the churn feature has to be historical and adaptation has to act on
@@ -31,18 +35,22 @@ BUDGET = 20
 DAYS = 30
 
 
-def random_run(seed: int, cooldown: int) -> list[int]:
+def random_run(seed: int, cooldown: int, turnover: bool = False) -> list[int]:
     """One run of a uniformly random picker over eligible hulls.
 
     A caught shadow hull leaves the fleet and a fresh shadow hull takes its
     place with no cooldown, so the shadow count stays at SHADOW. Inspected
-    clean hulls are blocked for `cooldown` days.
+    clean hulls are blocked for `cooldown` days. With `turnover`, each catch
+    also retires (HULLS - SHADOW) / SHADOW clean hulls drawn uniformly from all
+    clean hulls, and a fresh clean hull, not blocked, takes each slot.
     """
     rng = random.Random(seed)
     is_shadow = [False] * HULLS
     for index in rng.sample(range(HULLS), SHADOW):
         is_shadow[index] = True
     blocked_until = [0] * HULLS
+    clean = [i for i in range(HULLS) if not is_shadow[i]]
+    carry = 0
     catches: list[int] = []
 
     for day in range(1, DAYS + 1):
@@ -55,22 +63,29 @@ def random_run(seed: int, cooldown: int) -> list[int]:
                 caught += 1
             else:
                 blocked_until[hull] = day + cooldown
+        if turnover and caught:
+            retire, carry = divmod(caught * (HULLS - SHADOW) + carry, SHADOW)
+            for slot in rng.sample(clean, retire):
+                blocked_until[slot] = 0
         catches.append(caught)
     return catches
 
 
 def cooldown_effect() -> None:
-    print("Random picker, mean catches per day over 30 days")
     runs = 200
-    for cooldown in (30, 7, 5):
-        means = [
-            statistics.mean(random_run(seed, cooldown)) for seed in range(runs)
-        ]
-        single = [random_run(seed, cooldown)[0] for seed in range(runs)]
-        print(
-            f"  cooldown {cooldown:2d} days: 30-day mean {statistics.mean(means):.2f}"
-            f"  (day 1: {statistics.mean(single):.2f})"
-        )
+    for turnover in (False, True):
+        label = "with matched clean turnover" if turnover else "shadow replacement only"
+        print(f"Random picker, mean catches per day over 30 days, {label}")
+        for cooldown in (30, 7, 5):
+            means = [
+                statistics.mean(random_run(seed, cooldown, turnover))
+                for seed in range(runs)
+            ]
+            single = [random_run(seed, cooldown, turnover)[0] for seed in range(runs)]
+            print(
+                f"  cooldown {cooldown:2d} days: 30-day mean {statistics.mean(means):.3f}"
+                f"  (day 1: {statistics.mean(single):.2f})"
+            )
 
 
 def churn_arithmetic() -> None:
