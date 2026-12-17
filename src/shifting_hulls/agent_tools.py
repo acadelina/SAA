@@ -52,6 +52,7 @@ from shifting_hulls.plan_validator import (
     InspectionLedger,
     PlanDecision,
     decide_plan,
+    eligible_top_k,
     identity_map,
 )
 from shifting_hulls.resolver import IdentityRecord
@@ -79,6 +80,8 @@ class ToolCall:
     ok: bool
     error: str | None
     latency_ms: float
+    #: The tool's JSON output; ``None`` when the call failed.
+    result: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +121,11 @@ class DayView:
             ledger=self.ledger,
             identities=self.identities,
         )
+
+    def fallback(self, reason: str) -> PlanDecision:
+        """The ranking's eligible top-K for a day with no proposal; ``reason`` says why."""
+        hulls = eligible_top_k(self.day, self.ranked_imos, budget=self.budget, ledger=self.ledger)
+        return PlanDecision(day=self.day, proposed=(), hulls=hulls, reasons=(reason,))
 
 
 def build_day_view(

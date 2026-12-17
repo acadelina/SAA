@@ -22,11 +22,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
 import redis
+from mcp import ClientSession
 
+from shifting_hulls.agent import call_tool, stub_agent
 from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.consumer import RedisStreamSource, process_message, run_consumer
 from shifting_hulls.features import StreamFeatureStore, load_events, load_features, load_groups
@@ -1106,7 +1109,7 @@ def test_the_stub_agent_loop_plans_like_the_scorer_and_logs_its_tool_calls(
     assert all(reason.startswith("risk score ") for _, reason in items)
 
     calls = db.execute(
-        "SELECT day, seq, tool, ok, error, plan_id, arguments, latency_ms "
+        "SELECT day, seq, tool, ok, error, plan_id, arguments, latency_ms, result "
         "FROM agent_tool_calls ORDER BY day, seq"
     ).fetchall()
     assert [(c[0], c[1], c[2], c[3], c[4]) for c in calls] == [
@@ -1117,6 +1120,47 @@ def test_the_stub_agent_loop_plans_like_the_scorer_and_logs_its_tool_calls(
     assert all(c[5] == f"p-{c[0]:04d}-stub_agent" and c[7] >= 0 for c in calls)
     submitted = [c[6]["items"] for c in calls if c[2] == "submit_inspection_plan"]
     assert all(len(items) == LOOP_CONFIG.inspection_budget for items in submitted)
+    assert all(c[8]["accepted"] for c in calls if c[2] == "submit_inspection_plan")
+    assert all(c[8]["day"] == c[0] for c in calls if c[2] == "get_shortlist")
+
+    # Rerunning a stored day with an identical plan writes nothing new, even
+    # though this run's agent makes a different sequence of calls.
+    async def chatty(session: ClientSession, budget: int) -> None:
+        await call_tool(session, "get_shortlist", {"m": 1})
+        await stub_agent(session, budget)
+
+    def snapshot() -> tuple[list[Any], list[Any]]:
+        stored_items = db.execute(
+            "SELECT plan_id, rank, imo, reason FROM plan_items ORDER BY plan_id, rank"
+        ).fetchall()
+        stored_calls = db.execute(
+            "SELECT day, method, seq, tool FROM agent_tool_calls ORDER BY day, method, seq"
+        ).fetchall()
+        return stored_items, stored_calls
+
+    before = snapshot()
+    budget, cooldown = LOOP_CONFIG.inspection_budget, LOOP_CONFIG.clean_cooldown_days
+    rerun = run_day.plan_agent_day(db, 0, budget, cooldown, loop_scorer, agent=chatty)
+    assert rerun.plan_id == "p-0000-stub_agent"
+    assert snapshot() == before
+
+    # An error after a valid submission keeps the plan and lands in its detail.
+    async def fails_after(session: ClientSession, budget: int) -> None:
+        await stub_agent(session, budget)
+        raise RuntimeError("lost the connection")
+
+    failed = run_day.plan_agent_day(
+        db, 1, budget, cooldown, loop_scorer, method="failing_agent", agent=fails_after
+    )
+    assert db.execute(
+        "SELECT status, detail FROM plans WHERE plan_id = %s", (failed.plan_id,)
+    ).fetchone() == (
+        "accepted",
+        {"agent_error": "the agent failed: RuntimeError: lost the connection"},
+    )
+    assert db.execute(
+        "SELECT count(*) FROM agent_tool_calls WHERE method = 'failing_agent'"
+    ).fetchone() == (2,)
 
 
 #: The latency check: one day of the default fleet at the configured AIS rate.

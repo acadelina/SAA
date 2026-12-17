@@ -5,7 +5,9 @@ plan goes through the plan validator (``shifting_hulls.plan_validator``)
 first, and ``write_decision`` stores what it decided: the accepted plan, or
 the rejected plan together with the fallback that replaced it
 (``docs/specs/simulation_rules.md`` 1.3: both are logged). An agent's
-tool calls for the day go to ``agent_tool_calls`` (``write_tool_calls``).
+tool calls for the day go to ``agent_tool_calls`` (``write_tool_calls``),
+written only together with a freshly inserted plan (``plan_exists``), so a
+rerun never mixes two runs' logs.
 Submitting the plan back to the simulator is the daily cycle's job, not this
 module's.
 """
@@ -93,6 +95,12 @@ def plan_id_for(day: int, method: str) -> str:
     return f"p-{day:04d}-{method}"
 
 
+def plan_exists(conn: psycopg.Connection, plan_id: str) -> bool:
+    """Whether a plan is already stored under ``plan_id``."""
+    row = conn.execute("SELECT 1 FROM plans WHERE plan_id = %s", (plan_id,)).fetchone()
+    return row is not None
+
+
 def write_plan(
     conn: psycopg.Connection,
     day: int,
@@ -163,6 +171,7 @@ def write_decision(
     scores: Mapping[str, float],
     score_label: str = CHURN_SCORE_LABEL,
     reasons: Mapping[str, str] | None = None,
+    detail: Mapping[str, Any] | None = None,
 ) -> str:
     """Store a validator decision and return the id of the plan that is executed.
 
@@ -175,12 +184,21 @@ def write_decision(
     simulator only inspects exactly K hulls, so there is no executed plan
     that day. ``scores`` gives each hull's score under the ranking the items
     came from, and ``score_label`` says what that score is. ``reasons`` are an
-    agent's reasons by IMO, written for an accepted plan's items.
+    agent's reasons by IMO, written for an accepted plan's items. ``detail``
+    (e.g. an agent's error) is added to the ``detail`` of the plan stored
+    under ``method``, the accepted or the rejected one.
     """
     items = [RankedHull(imo=imo, score=scores.get(imo, 0.0)) for imo in decision.hulls]
     if not decision.fell_back:
         return write_plan(
-            conn, decision.day, method, budget, items, score_label=score_label, reasons=reasons
+            conn,
+            decision.day,
+            method,
+            budget,
+            items,
+            detail=detail,
+            score_label=score_label,
+            reasons=reasons,
         )
 
     short = len(decision.hulls) < budget
@@ -192,7 +210,11 @@ def write_decision(
             budget,
             [],
             status=REJECTED,
-            detail={"proposed": list(decision.proposed), "reasons": list(decision.reasons)},
+            detail={
+                "proposed": list(decision.proposed),
+                "reasons": list(decision.reasons),
+                **(detail or {}),
+            },
         )
         fallback_id = write_plan(
             conn,
@@ -213,13 +235,16 @@ def write_decision(
 def write_tool_calls(
     conn: psycopg.Connection, day: int, method: str, plan_id: str, calls: Iterable[ToolCall]
 ) -> None:
-    """Store an agent's tool calls for ``day``; rerunning a stored day adds nothing."""
+    """Store an agent's tool calls for ``day``, with each call's JSON output.
+
+    Called once, with the day's freshly inserted plan: a second call for the
+    same day and method fails on the primary key instead of mixing two runs.
+    """
     with conn.transaction(), conn.cursor() as cursor:
         cursor.executemany(
             "INSERT INTO agent_tool_calls "
-            "(day, method, seq, plan_id, tool, arguments, ok, error, latency_ms) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (day, method, seq) DO NOTHING",
+            "(day, method, seq, plan_id, tool, arguments, result, ok, error, latency_ms) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (
                     day,
@@ -228,6 +253,7 @@ def write_tool_calls(
                     plan_id,
                     call.tool,
                     Jsonb(call.arguments),
+                    None if call.result is None else Jsonb(call.result),
                     call.ok,
                     call.error,
                     call.latency_ms,

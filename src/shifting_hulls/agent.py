@@ -3,12 +3,14 @@
 An agent is an async callable ``agent(session, budget)`` that works only
 through the tools of ``shifting_hulls.mcp_server`` on an MCP
 ``ClientSession``. :func:`run_agent_day` builds the day's server, connects the
-agent to it in memory, runs it, and returns an :class:`AgentResult`. If the
-agent submitted no valid plan (it submitted nothing, raised, or submitted an
-invalid plan), the decision is the plan validator's fallback, the scorer's
-eligible top-K, and ``error`` says why (plan Section 3.3: a plan is always
-delivered). A valid submission stands even if the agent fails afterwards;
-``error`` still reports the failure.
+agent to it in memory, runs it under a wall-clock deadline
+(:data:`DEFAULT_TIMEOUT_SECONDS`), and returns an :class:`AgentResult`. If the
+agent submitted no valid plan (it submitted nothing, raised, ran out of time,
+or submitted an invalid plan), the decision is the plan validator's fallback,
+the scorer's eligible top-K, and ``error`` says why (plan Section 3.3: a plan
+is always delivered). A valid submission stands even if the agent fails
+afterwards; ``error`` still reports the failure. The deadline can only stop an
+agent that awaits, so an agent calls its model with an async client.
 
 :func:`stub_agent` is the plan's Week 4 stub: it reads the shortlist and
 submits the scorer's top K eligible hulls, on exactly the path the real
@@ -20,10 +22,9 @@ agent's plan takes. Its plans therefore equal the scorer's.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from mcp import ClientSession
@@ -39,6 +40,9 @@ logger = logging.getLogger(__name__)
 
 #: A decision agent: works through the tools on ``session`` to plan ``budget`` hulls.
 Agent = Callable[[ClientSession, int], Awaitable[None]]
+
+#: The wall-clock seconds one agent day may take before it is stopped and falls back.
+DEFAULT_TIMEOUT_SECONDS = 300.0
 
 
 class ToolCallError(RuntimeError):
@@ -64,31 +68,45 @@ async def call_tool(
     text = "".join(block.text for block in result.content if isinstance(block, TextContent))
     if result.isError:
         raise ToolCallError(f"{tool}: {text}")
-    if result.structuredContent is not None:
-        return result.structuredContent
-    parsed: dict[str, Any] = json.loads(text)
-    return parsed
+    if result.structuredContent is None:
+        raise ToolCallError(f"{tool}: returned no JSON result")
+    return result.structuredContent
 
 
-async def _drive(session: DaySession, agent: Agent, budget: int) -> str | None:
+async def _drive(
+    session: DaySession, agent: Agent, budget: int, timeout_seconds: float
+) -> str | None:
     """Run ``agent`` against ``session``'s server; return why it failed, or ``None``."""
     async with create_connected_server_and_client_session(session.server) as client:
         try:
-            await agent(client, budget)
+            async with asyncio.timeout(timeout_seconds):
+                await agent(client, budget)
+        except TimeoutError:
+            logger.error("day %d: the agent timed out", session.view.day)
+            return f"the agent failed: timed out after {timeout_seconds:g} s"
         except Exception as exc:
             logger.exception("day %d: the agent failed", session.view.day)
             return f"the agent failed: {type(exc).__name__}: {exc}"
     return None
 
 
-def run_agent_day(view: DayView, agent: Agent, resolve: Resolve = track_match) -> AgentResult:
-    """Let ``agent`` plan ``view``'s day through the MCP tools; always returns a decision."""
+def run_agent_day(
+    view: DayView,
+    agent: Agent,
+    resolve: Resolve = track_match,
+    *,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> AgentResult:
+    """Let ``agent`` plan ``view``'s day through the MCP tools; always returns a decision.
+
+    The agent is stopped after ``timeout_seconds`` of wall-clock time.
+    """
     session = build_server(view, resolve)
-    error = asyncio.run(_drive(session, agent, view.budget))
+    error = asyncio.run(_drive(session, agent, view.budget, timeout_seconds))
     decision = session.decision
     if decision is None:
         error = error or "the agent did not submit a plan"
-        decision = replace(view.decide(()), reasons=(error,))
+        decision = view.fallback(error)
     elif decision.fell_back:
         error = error or "the submitted plan was invalid: " + "; ".join(decision.reasons)
     if error is not None:

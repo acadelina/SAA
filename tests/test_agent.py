@@ -226,7 +226,7 @@ def test_every_tool_answers_through_mcp_and_every_call_is_logged() -> None:
     )
     assert len(shortlist_["hulls"]) == 3
     assert events["events"][0]["note"] == INJECTION
-    assert verdict["same_hull"] and verdict["reason"] == "every record reports IMO 9000001"
+    assert verdict["same_hull"] and verdict["reason"] == "every MMSI reports IMO 9000001"
     assert submitted == {"accepted": True, "plan": ["9000001", "9000002"], "rejected_because": []}
     assert unknown.isError and malformed.isError
     assert second.isError and "already submitted" in second.content[0].text
@@ -240,6 +240,9 @@ def test_every_tool_answers_through_mcp_and_every_call_is_logged() -> None:
     assert "unknown hull" in (calls[5].error or "")
     assert calls[6].arguments == {"items": "everything"}
     assert all(c.latency_ms >= 0 for c in calls)
+    # Every successful call logs the tool's JSON output; a failed one logs none.
+    assert calls[1].result == shortlist_ and calls[4].result == submitted
+    assert [c.result is not None for c in calls] == [c.ok for c in calls]
 
 
 # -- run_agent_day ---------------------------------------------------------------
@@ -274,10 +277,16 @@ def _submits(items: list[str]) -> Any:
     return agent
 
 
+async def _sleeps(session: ClientSession, budget: int) -> None:
+    await call_tool(session, "get_shortlist")
+    await asyncio.sleep(30)
+
+
 @pytest.mark.parametrize(
     ("agent", "error"),
     [
         (_raises, "the agent failed: RuntimeError: model server unreachable"),
+        (_sleeps, "the agent failed: timed out after 0.2 s"),
         (_silent, "the agent did not submit a plan"),
         (_submits(["9000001", "111111111"]), "two identities of the same hull"),
         (_submits(["9000001", "9000004"]), "on cooldown"),
@@ -288,11 +297,34 @@ def test_without_a_valid_submission_the_plan_is_the_scorers_fallback(
     agent: Any, error: str
 ) -> None:
     view = make_view()
-    result: AgentResult = run_agent_day(view, agent)
+    result: AgentResult = run_agent_day(view, agent, timeout_seconds=0.2)
     assert result.error is not None and error in result.error
     assert result.decision.fell_back and result.reasons == {}
     assert result.decision.hulls == ("9000001", "9000002")
     assert error in "; ".join(result.decision.reasons)
+
+
+def test_no_submission_is_logged_once_with_its_real_cause(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logging.disable(logging.NOTSET)
+    with caplog.at_level(logging.WARNING):
+        result = run_agent_day(make_view(), _silent)
+    assert result.decision.reasons == ("the agent did not submit a plan",)
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 1 and "the agent did not submit a plan" in messages[0]
+
+
+def test_a_valid_submission_stands_when_the_agent_fails_afterwards() -> None:
+    async def agent(session: ClientSession, budget: int) -> None:
+        await _submits(["9000006", "9000002"])(session, budget)
+        raise RuntimeError("lost the connection")
+
+    result = run_agent_day(make_view(), agent)
+    assert not result.decision.fell_back
+    assert result.decision.hulls == ("9000006", "9000002")
+    assert result.reasons == {"9000006": "test", "9000002": "test"}
+    assert result.error == "the agent failed: RuntimeError: lost the connection"
 
 
 # -- StreamSystem ---------------------------------------------------------------

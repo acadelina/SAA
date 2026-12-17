@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 
 from shifting_hulls.features import DAY_ZERO
-from shifting_hulls.resolver import IdentityRecord, distance_nm, track_match
+from shifting_hulls.resolver import IdentityRecord, distance_nm, merge_by_mmsi, track_match
 
 
 def record(
@@ -38,10 +38,28 @@ def test_reported_imos_decide_first() -> None:
     assert same == {
         "same_hull": True,
         "confidence": 1.0,
-        "reason": "every record reports IMO 9000001",
+        "reason": "every MMSI reports IMO 9000001",
     }
     different = track_match([record("1", 0, 10, imo="9000001"), record("2", 20, 30, imo="9000002")])
     assert not different["same_hull"] and different["confidence"] == 1.0
+
+
+def test_records_sharing_an_mmsi_are_one_transponder() -> None:
+    # A hull's own timeline: the same MMSI with and without the IMO, overlapping.
+    own = [record("1", 0, 10, imo="9000001"), record("1", 5, 8)]
+    assert track_match(own) == {
+        "same_hull": True,
+        "confidence": 1.0,
+        "reason": "every record has MMSI 1",
+    }
+    # Merged, MMSI 1 carries the IMO and runs from hour 0 to hour 10.
+    with_second = own + [record("2", 4, 20, imo="9000001")]
+    assert track_match(with_second)["reason"] == "every MMSI reports IMO 9000001"
+    merged = merge_by_mmsi([*own, record("2", 12, 20)])
+    assert [(r.mmsi, r.imo) for r in merged] == [("1", "9000001"), ("2", None)]
+    assert merged[0].last_seen == DAY_ZERO + timedelta(hours=10)
+    assert track_match([*own, record("2", 12, 20)])["same_hull"]
+    assert not track_match([*own, record("2", 9, 20)])["same_hull"]
 
 
 def test_a_possible_hand_over_of_the_same_ship_type_is_one_hull() -> None:

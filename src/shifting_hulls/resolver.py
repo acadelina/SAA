@@ -74,17 +74,49 @@ def _verdict(same_hull: bool, confidence: float, reason: str) -> dict[str, Any]:
     return {"same_hull": same_hull, "confidence": confidence, "reason": reason}
 
 
+def merge_by_mmsi(records: Sequence[IdentityRecord]) -> list[IdentityRecord]:
+    """One record per MMSI, in first-seen order: records sharing an MMSI are one transponder.
+
+    The simulator omits the IMO on some AIS rows, so one hull's timeline can
+    hold an ``(imo, mmsi)`` and an ``(None, mmsi)`` record with overlapping
+    times. The merged record runs from the earliest first fix to the latest
+    last fix and carries the IMO if any of its records reports one.
+    """
+    by_mmsi: dict[str, list[IdentityRecord]] = {}
+    for record in records:
+        by_mmsi.setdefault(record.mmsi, []).append(record)
+    merged = []
+    for mmsi, group in by_mmsi.items():
+        first = min(group, key=lambda r: r.first_seen)
+        last = max(group, key=lambda r: r.last_seen)
+        merged.append(
+            IdentityRecord(
+                mmsi=mmsi,
+                imo=next((r.imo for r in group if r.imo is not None), None),
+                names=sorted({name for r in group for name in r.names}),
+                flags=sorted({flag for r in group for flag in r.flags}),
+                tanker=first.tanker,
+                first_seen=first.first_seen,
+                last_seen=last.last_seen,
+                first_position=first.first_position,
+                last_position=last.last_position,
+            )
+        )
+    return sorted(merged, key=lambda r: (r.first_seen, r.mmsi))
+
+
 def track_match(records: Sequence[IdentityRecord]) -> dict[str, Any]:
     """The plain track-matching baseline: same hull or not, with a confidence.
 
     1. Two different reported IMOs: different hulls (confidence 1.0).
-    2. Every record reports the same IMO: one hull (1.0).
-    3. Otherwise, ordered by first fix, the records are one hull (0.6) when
-       they share the ship type class, no record starts before the previous
-       one ends, and every hand-over from one record's last fix to the next
-       record's first fix needs at most :data:`MAX_SPEED_KNOTS`. A different
-       ship type (0.8), overlapping activity (0.8) or an impossible move (0.9)
-       means different hulls.
+    2. The records are merged by MMSI (:func:`merge_by_mmsi`). One MMSI, or
+       every MMSI reporting the same IMO: one hull (1.0).
+    3. A different ship type class: different hulls (0.8).
+    4. Otherwise, ordered by first fix, the MMSIs are one hull (0.6) when no
+       MMSI starts before the previous one ends and every hand-over from one
+       MMSI's last fix to the next one's first fix needs at most
+       :data:`MAX_SPEED_KNOTS`. Overlapping activity (0.8) or an impossible
+       move (0.9) means different hulls.
 
     The confidences are fixed values of the rule, not calibrated.
     """
@@ -93,13 +125,15 @@ def track_match(records: Sequence[IdentityRecord]) -> dict[str, Any]:
     imos = sorted({r.imo for r in records if r.imo is not None})
     if len(imos) > 1:
         return _verdict(False, 1.0, f"the records report different IMOs: {', '.join(imos)}")
-    if imos and all(r.imo is not None for r in records):
-        return _verdict(True, 1.0, f"every record reports IMO {imos[0]}")
+    merged = merge_by_mmsi(records)
+    if len(merged) == 1:
+        return _verdict(True, 1.0, f"every record has MMSI {merged[0].mmsi}")
+    if imos and all(r.imo is not None for r in merged):
+        return _verdict(True, 1.0, f"every MMSI reports IMO {imos[0]}")
     if len({r.tanker for r in records}) > 1:
         return _verdict(False, 0.8, "the records have different ship types")
 
-    ordered = sorted(records, key=lambda r: (r.first_seen, r.mmsi))
-    for before, after in pairwise(ordered):
+    for before, after in pairwise(merged):
         if after.first_seen < before.last_seen:
             return _verdict(
                 False, 0.8, f"MMSIs {before.mmsi} and {after.mmsi} were active at the same time"

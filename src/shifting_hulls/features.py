@@ -404,7 +404,7 @@ def _note_first(seen: dict[str, datetime], key: str, ts: datetime) -> None:
 
 
 class StreamFeatureStore:
-    """The aggregates of :func:`load_features`, kept from published stream records.
+    """The aggregates :func:`load_groups` and :func:`load_events` read, from stream records.
 
     Has the publisher interface (``xadd``) so the simulator can publish into it
     directly, and :meth:`add` for decoded payloads. Only the fields the
@@ -460,7 +460,7 @@ class StreamFeatureStore:
         state.last_fix_by_hour[hour] = max(fix, state.last_fix_by_hour.get(hour, fix))
 
     def groups(self, day: int) -> list[IdentityGroup]:
-        """The AIS aggregates as :func:`load_features` reads them for ``day``."""
+        """The AIS aggregates as :func:`load_groups` reads them for ``day``."""
         before = cutoff(day)
         hour_end = day * 24
         groups = []
@@ -488,6 +488,7 @@ class StreamFeatureStore:
         return groups
 
     def events(self, day: int) -> list[EventRow]:
+        """The compliance events as :func:`load_events` reads them for ``day``."""
         before = cutoff(day)
         return [event for event in self._events if event.publish_time < before]
 

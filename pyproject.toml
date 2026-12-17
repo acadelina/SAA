@@ -16,7 +16,7 @@ dependencies = [
     "pytest>=8,<9",
     "lightgbm>=4.3,<5",
     "numpy>=1.26,<3",
-    "mcp>=1.10,<2",
+    "mcp>=1.30,<2",
 ]
 
 [project.optional-dependencies]

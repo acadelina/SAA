@@ -12,15 +12,16 @@ top-K; its reasons go to ``plan_items.reason`` and its tool calls to
 ``agent_tool_calls``.
 
 Every plan goes through the plan validator (``shifting_hulls.plan_validator``),
-on the path the agent's ``submit_inspection_plan`` will use. Eligibility
+on the path the agent's ``submit_inspection_plan`` uses. Eligibility
 comes only from what the system has seen: a hull with a ``shadow`` outcome
 has left the fleet, a hull with a ``clean`` outcome is on cooldown for
 ``clean_cooldown_days`` (``docs/specs/simulation_rules.md`` Section 1), and a
-hull that sent no AIS during the day before the decision is treated as
-having left the fleet (matched clean turnover retires hulls the system never
-inspected). An invalid plan is logged and replaced by the churn rule's
-eligible top-K. Sending the plan to the simulator and publishing the results
-are the daily cycle's job, not this script's.
+hull that sent no AIS in the 3 days before the decision is treated as
+having left the fleet (``docs/decisions.md`` D12: matched clean turnover
+retires hulls the system never inspected). An invalid plan is logged and
+replaced by the method's own ranking's eligible top-K (the scorer's for
+``scorer`` and ``stub_agent``). Sending the plan to the simulator and
+publishing the results are the daily cycle's job, not this script's.
 
 Usage:
     python -I scripts/pipeline/run_day.py --day 0 --budget 20
@@ -52,7 +53,7 @@ from datetime import datetime, timedelta
 
 import psycopg
 
-from shifting_hulls.agent import Agent, run_agent_day, stub_agent
+from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, Agent, run_agent_day, stub_agent
 from shifting_hulls.agent_tools import load_day_view
 from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.features import load_features
@@ -67,6 +68,8 @@ from shifting_hulls.plans import (
     CHURN_SCORE_LABEL,
     SCORER_SCORE_LABEL,
     ShortPlanError,
+    plan_exists,
+    plan_id_for,
     write_decision,
     write_tool_calls,
 )
@@ -165,30 +168,41 @@ def plan_agent_day(
     *,
     method: str = STUB_AGENT_METHOD,
     agent: Agent = stub_agent,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> DayPlan:
     """Let ``agent`` plan ``day`` through the MCP tools, then store the plan and its tool calls.
 
     The tools read the day's view from the clean tables, ranked by ``scorer``,
     which is also the fallback. The agent's reasons become the items'
-    reasons. Raises ``ShortPlanError`` after logging, as :func:`plan_day`.
+    reasons and its error, if any, goes to the plan's ``detail`` as
+    ``agent_error``. The tool calls are stored only with a freshly inserted
+    plan: rerunning a stored day writes nothing new (or raises
+    ``PlanConflict`` if the plan differs). Raises ``ShortPlanError`` after
+    logging, as :func:`plan_day`.
     """
     view = load_day_view(conn, day, budget, scorer.rank, clean_cooldown_days=clean_cooldown_days)
-    result = run_agent_day(view, agent)
-    try:
-        plan_id = write_decision(
-            conn,
-            result.decision,
-            method=method,
-            fallback_method=method,
-            budget=budget,
-            scores={hull.imo: hull.score for hull in view.ranking},
-            score_label=SCORER_SCORE_LABEL,
-            reasons=result.reasons,
-        )
-    except ShortPlanError as error:
-        write_tool_calls(conn, day, method, error.plan_id, result.tool_calls)
-        raise
-    write_tool_calls(conn, day, method, plan_id, result.tool_calls)
+    result = run_agent_day(view, agent, timeout_seconds=timeout_seconds)
+    short: ShortPlanError | None = None
+    with conn.transaction():
+        fresh = not plan_exists(conn, plan_id_for(day, method))
+        try:
+            plan_id = write_decision(
+                conn,
+                result.decision,
+                method=method,
+                fallback_method=method,
+                budget=budget,
+                scores={hull.imo: hull.score for hull in view.ranking},
+                score_label=SCORER_SCORE_LABEL,
+                reasons=result.reasons,
+                detail=None if result.error is None else {"agent_error": result.error},
+            )
+        except ShortPlanError as error:
+            short, plan_id = error, error.plan_id
+        if fresh:
+            write_tool_calls(conn, day, method, plan_id, result.tool_calls)
+    if short is not None:
+        raise short
     return DayPlan(
         plan_id=plan_id,
         decision=result.decision,
