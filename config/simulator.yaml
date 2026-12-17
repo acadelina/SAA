@@ -116,3 +116,20 @@ compliance_name_reported_rate: 0.8
 text_signal: 0.5
 coupling_signal: 0.5
 generic_remark_rate: 0.05
+
+# Hull adaptation, the drift (simulation_rules.md Section 3; proposed, see
+# docs/decisions.md D35). All assumptions (spec 3.2). After a day with a
+# catch, each uncaught shadow hull adapts with adapt_prob and shows it from
+# adapt_delay_days later, for the rest of the run: its daily probability of
+# at least one AIS gap is multiplied by adapt_gap_multiplier. A shadow
+# newcomer enters adapted with the adapted share of the shadow fleet and
+# then publishes each prior identity with probability
+# adapt_visible_history_multiplier. At most adapt_max_fraction of the S
+# shadow hulls are adapted at once. adaptation_enabled: false is the "off"
+# arm of the drift comparison.
+adaptation_enabled: true
+adapt_prob: 0.20
+adapt_delay_days: 2
+adapt_visible_history_multiplier: 0.30
+adapt_gap_multiplier: 2.0
+adapt_max_fraction: 0.80

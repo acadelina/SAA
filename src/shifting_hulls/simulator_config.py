@@ -6,9 +6,8 @@ the measured marginals in Section 2 and Section 5 of the Milestone 2 plan:
 MMSI churn, concurrent MMSIs and the Danish AIS missing-field rates. The
 fleet, the AIS stream, the inspection rules of ``simulation_rules.md``
 Section 1 (``simulator_world``) and the compliance stream with its two
-signal-strength channels (Section 4.2, ``simulator_compliance``) are
-configured here. Hull adaptation is a later milestone and is not modelled
-yet.
+signal-strength channels (Section 4.2, ``simulator_compliance``) and
+hull adaptation (Section 3, ``simulator_world``) are configured here.
 
 Every field has a default so ``SimulatorConfig()`` alone is a valid
 configuration; a YAML file only needs to list the values it overrides.
@@ -80,7 +79,7 @@ class SimulatorConfig:
     # assumptions around them (hull-days independent, gaps inside one day),
     # are described in simulator_noise. Shadow and clean hulls share these
     # values: the spec gives no group a different gap rate except adapted
-    # shadow hulls (simulation_rules.md 3.1), which are not modelled yet.
+    # shadow hulls (simulation_rules.md 3.1, ``adapt_gap_multiplier`` below).
     #
     # Gaps, meaning silences of more than 15 minutes between two reports.
     # Number per hull-day: negative binomial with this mean and dispersion
@@ -223,9 +222,30 @@ class SimulatorConfig:
     # generic registry remark that names no real prior identity (spec 4.2).
     generic_remark_rate: float = 0.05
 
+    # Hull adaptation, the drift (simulation_rules.md Section 3, D35,
+    # proposed). Every value is an assumption (spec 3.2). After a day d with
+    # at least one catch, each uncaught shadow hull that has not adapted yet
+    # adapts with ``adapt_prob``; the change shows from day
+    # d + ``adapt_delay_days`` and lasts for the rest of the run. An adapted
+    # hull's daily probability of at least one AIS gap is multiplied by
+    # ``adapt_gap_multiplier`` (spec's ``ais_off_prob_multiplier``, D25). A
+    # shadow newcomer enters adapted with the adapted share of the shadow
+    # fleet it joins, and then publishes each prior identity with
+    # probability ``adapt_visible_history_multiplier`` (spec 3, clarification
+    # of Dec 2026). At most ``adapt_max_fraction`` of the S shadow hulls are
+    # adapted at once. ``adaptation_enabled: false`` is the "off" arm of the
+    # drift comparison (spec 3.2). Checked by ``__post_init__``.
+    adaptation_enabled: bool = True
+    adapt_prob: float = 0.20
+    adapt_delay_days: int = 2
+    adapt_visible_history_multiplier: float = 0.30
+    adapt_gap_multiplier: float = 2.0
+    adapt_max_fraction: float = 0.80
+
     def __post_init__(self) -> None:
         _check_inspection_settings(self)
         _check_compliance_settings(self)
+        _check_adaptation_settings(self)
 
 
 #: The only value of ``caught_shadow_action`` the spec allows (Section 1.2).
@@ -296,6 +316,21 @@ def _check_compliance_settings(config: SimulatorConfig) -> None:
         0.0,
         float("inf"),
     )
+
+
+def _check_adaptation_settings(config: SimulatorConfig) -> None:
+    """Reject adaptation settings outside their domains (spec 3.1 and 3.2)."""
+    if not isinstance(config.adaptation_enabled, bool):
+        raise ValueError(
+            f"adaptation_enabled must be true or false, got {config.adaptation_enabled!r}"
+        )
+    for name in ("adapt_prob", "adapt_visible_history_multiplier", "adapt_max_fraction"):
+        _require_number(name, getattr(config, name), 0.0, 1.0)
+    # The change cannot show on the day of the catch: that day's AIS is
+    # already out when end_day draws who adapts.
+    _require_int("adapt_delay_days", config.adapt_delay_days, 1)
+    # Adapting means going dark more often, never less.
+    _require_number("adapt_gap_multiplier", config.adapt_gap_multiplier, 1.0, float("inf"))
 
 
 def load_config(path: str | Path | None) -> SimulatorConfig:
