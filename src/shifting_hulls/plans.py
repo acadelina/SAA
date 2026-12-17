@@ -25,6 +25,10 @@ FALLBACK = "fallback"
 #: A fallback that could not be filled to K: logged, never executed.
 SHORT = "short"
 
+#: What a plan item's score is, written after it as the item's reason.
+CHURN_SCORE_LABEL = "distinct MMSIs observed"
+SCORER_SCORE_LABEL = "risk score"
+
 
 class ShortPlanError(RuntimeError):
     """Raised when fewer than K eligible hulls are known, so no plan can run.
@@ -96,6 +100,7 @@ def write_plan(
     status: str = ACCEPTED,
     detail: Mapping[str, Any] | None = None,
     plan_id: str | None = None,
+    score_label: str = CHURN_SCORE_LABEL,
 ) -> str:
     """Write the top ``budget`` hulls from ``ranked`` as a plan. Returns the plan id.
 
@@ -106,7 +111,8 @@ def write_plan(
     :class:`PlanConflict` and changes nothing: a stored plan may already have
     been executed, so it is never overwritten silently. ``status`` and
     ``detail`` record what the validator made of the plan (see
-    ``sql/001_init.sql``).
+    ``sql/001_init.sql``). Each item's reason is its score followed by
+    ``score_label``, which says what the score is.
     """
     plan_id = plan_id or plan_id_for(day, method)
     top = ranked[:budget]
@@ -136,7 +142,7 @@ def write_plan(
                     rank,
                     hull.imo,
                     hull.score,
-                    f"{hull.score:g} distinct MMSIs observed",
+                    f"{hull.score:g} {score_label}",
                 ),
             )
     return plan_id
@@ -150,6 +156,7 @@ def write_decision(
     fallback_method: str,
     budget: int,
     scores: Mapping[str, float],
+    score_label: str = CHURN_SCORE_LABEL,
 ) -> str:
     """Store a validator decision and return the id of the plan that is executed.
 
@@ -161,11 +168,11 @@ def write_decision(
     with status ``short`` instead and :class:`ShortPlanError` is raised: the
     simulator only inspects exactly K hulls, so there is no executed plan
     that day. ``scores`` gives each hull's score under the ranking the items
-    came from.
+    came from, and ``score_label`` says what that score is.
     """
     items = [RankedHull(imo=imo, score=scores.get(imo, 0.0)) for imo in decision.hulls]
     if not decision.fell_back:
-        return write_plan(conn, decision.day, method, budget, items)
+        return write_plan(conn, decision.day, method, budget, items, score_label=score_label)
 
     short = len(decision.hulls) < budget
     with conn.transaction():
@@ -187,6 +194,7 @@ def write_decision(
             status=SHORT if short else FALLBACK,
             detail={"replaces": rejected_id},
             plan_id=f"{rejected_id}-fallback",
+            score_label=score_label,
         )
     if short:
         raise ShortPlanError(decision, budget, fallback_id)

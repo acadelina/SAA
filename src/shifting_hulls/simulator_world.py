@@ -357,6 +357,10 @@ class SimulatedWorld:
         """Return any hull of this run by IMO, in service, departed or pending."""
         return self._hulls[imo]
 
+    def shadow_imos(self) -> frozenset[str]:
+        """The IMOs of every shadow hull of this run so far, in service or not."""
+        return frozenset(imo for imo, hull in self._hulls.items() if hull.is_shadow)
+
     def is_eligible(self, imo: str, day: int) -> bool:
         """Whether hull ``imo`` may be inspected on ``day`` under the hidden state."""
         return imo in self._in_service and self._eligible_from.get(imo, day) <= day

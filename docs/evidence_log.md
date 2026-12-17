@@ -47,6 +47,49 @@ Every number the Milestone 2 plan relies on, with where it came from and what li
 | NOAA shadow matches with a different MMSI | 25 of 26 hulls | Pilot script | Compared broadcast MMSI with the listed MMSI | Partly explained by time drift between the 2023 file and the current list |
 | Age gap, NOAA pilot file to sanctions snapshot | About 3 years | External | January 2023 file against a 15 Nov 2026 snapshot | Uses the snapshot date, not the date each designation was made |
 
+## Risk scorer on the simulator (E10, our own measurement)
+
+Development seeds 1001 to 1005, 30 days, default strength (`text_signal` = `coupling_signal` = 0.5), K = 20, N = 1000, in process (`python -I scripts/analysis/measure_scorer.py`, commit `d779aad`, the merge of #13's final stream; the same tree was first committed as `5942ea4`, reworded before publishing). Fast setting: 2 AIS messages per hull-day instead of 20 (the features use AIS only for identities, presence, ship type and silences). Each seed's scorer is trained on the other four seeds' selective labels of days 0 to 14 (churn-rule and random runs), then runs that seed for 30 days. Values are the mean over the 5 seeds with the SD between seeds. Compare with the pilot figures above (12.5, 9.4, 1.0 per day; AUC 0.84, implied 0.89): those come from one top-20 list on a fresh real cohort, these from 30 days of removal and replacement on the uncalibrated simulator (E5 still open), so only the ordering and the rough range compare.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Catches per 20 inspections (P), random picker | 1.08 (SD 0.10) | E10 | Random picker through the validator, 30 days | Matches E7's 1.07 |
+| P, churn rule | 3.60 (SD 0.44) | E10 | Top-K by distinct MMSIs among eligible hulls | Far below the pilot's 12.5: the simulator's churn signal is weaker than the pilot cohort's, which E5 has to settle |
+| P, scorer (frozen, leave one seed out) | 11.78 (SD 0.70) | E10 | Top-K by LightGBM risk score among eligible hulls | Beats the churn rule on every seed (10.8 to 12.6 against 3.1 to 4.0). Reverses the pilot's churn-above-scorer ordering |
+| P, scorer without ship type | 5.85 (SD 0.53) | E10 | Same, `is_tanker` dropped | About 70% of the scorer's lead over the churn rule is ship type (97% against 15% tankers, taken from the pilot cohort) |
+| P, scorer retrained on day 15 | 11.93 (SD 0.63) | E10 | Retrained on its own outcomes before day 15 (drift condition) | No adaptation on this branch yet, so there is no drift to recover; descriptive only |
+| P, scorer with the text hints | 11.94 (SD 0.50) | E10 | Sensitivity row; the scorer does not use text (spec 4.1) | The text channel adds about 0.16 here, within the seed spread |
+| Population AUC, churn rule | 0.829 (SD 0.033) | E10 | Mean per-day AUC over every hull the system held eligible on days 15 to 29 of each seed's random-picker run, against the hidden truth | Close to the pilot's 0.84 one-feature AUC |
+| Population AUC, scorer | 0.964 (SD 0.007) | E10 | Same population | Without ship type 0.875 (SD 0.021); with text hints 0.967; with listing events as extra positive labels 0.951, so listing labels stay off (D28) |
+| Selective AUC, churn rule and scorer | 0.736 and 0.964 | E10 | Over each seed's own inspected hulls, days 15 to 29, both label-collecting runs | Selective labels: only inspected hulls, chosen by the churn rule or at random |
+| Feature build and scoring of one day, in process | 169 ms median (max 336 ms) for 2,937 known hulls | E10 | Day 15 of seed 1001, 20 AIS messages per hull-day, 5 repeats | Known hulls include those that left; one machine (Windows, Python 3.13) |
+| Feature build and scoring of one day, PostgreSQL | 336 to 394 ms for 1,000 hulls | `tests/test_integration.py` | Day 10 of seed 1001, 20 messages per hull-day, about 200,000 `clean_ais` rows, 3 repeats | Docker PostgreSQL on the same machine; the daily cycle has minutes |
+
+The same script at s = 0 (`text_signal` = `coupling_signal` = 0) gave the scorer 11.26 against 11.78 at s = 0.5 with the same population AUC (0.967): the event-recency features partly read the coupling channel, because a coupled event follows a newcomer's entry. They were moved out of the scorer (D27) and the measurement repeated as E11.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| P, scorer without event recency, s = 0.5 | 11.27 (SD 0.75) | E11 | As E10, commit `03f7ef2` (first `d899a63`, reworded before publishing); D27's list then, with the three event counts | Superseded by E12, which drops the event counts as well. Churn rule 3.60 and random 1.08 are unchanged (they read no compliance data) |
+| P, same scorer, s = 0 | 10.97 (SD 0.79) | E11 | Same, both strengths 0 | The scorer still gains 0.31 at s = 0.5, positive on all 5 seeds (0.14 to 0.53). Likely the all-time event counts of young hulls: #13 pays for a coupled event by thinning the next 20 days, so a shadow newcomer's events come early. Not established; for #13 and the spec to look at |
+| Population AUC, scorer without event recency | 0.968 at both s = 0.5 and s = 0 | E11 | As E10 | The ranking quality does not move with the strength |
+| P, scorer without ship type, s = 0.5 and s = 0 | 5.22 and 5.03 | E11 | `is_tanker` dropped | Ship type is worth about 6 of the scorer's 11.3 |
+| P, scorer plus the agent's features (text hints, event recency), s = 0.5 and s = 0 | 11.94 and 11.41 | E11 | Sensitivity row, not a method | At s = 0 these should be worth nothing; the +0.44 over the scorer is within the spread of differently trained models (paired SD 0.38 over 5 seeds) |
+| P, scorer retrained on day 15, s = 0.5 | 11.59 (SD 0.82) | E11 | Retrained on its own outcomes before day 15 | No adaptation on this branch, so no drift to recover |
+| Population AUC with listing events as extra positive labels | 0.924 | E11 | As E10 | Below the 0.968 without them, so they stay off (D28) |
+| Feature build and scoring of one day, in process | 167 ms median (max 370 ms) for 2,937 known hulls | E11 | As E10 | Same machine |
+
+Review of E11 found the remaining 0.31 is the three all-time event counts: a young shadow hull's coupled entry event puts its count ahead, and the trees combine the count with its age. They were moved out of the scorer with the other compliance features (D27) and the measurement repeated as E12.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| P, scorer on AIS features only, s = 0.5 and s = 0 | 10.873 (SD 0.84) at both | E12 | As E10, commit `1532871`; per seed 10.77, 10.43, 11.87, 9.77, 11.53 at both strengths | The scorer used for the evaluation seeds (frozen version `ec2e221889d4`, the same at both strengths). The gap between strengths is exactly 0 on every seed |
+| Population AUC, scorer on AIS features only | 0.968 (SD 0.007) at both | E12 | As E10 | Churn rule 0.829 |
+| P, scorer without ship type | 4.947 (SD 0.36) | E12 | `is_tanker` dropped | Ship type is worth about 6 of the scorer's 10.9 |
+| P, scorer retrained on day 15 | 11.28 (SD 0.67) | E12 | As E10 | No adaptation on this branch, so no drift to recover |
+| P, scorer plus the agent's features (text hints, compliance), s = 0.5 and s = 0 | 11.94 and 11.41 | E12 | Sensitivity row, not a method | At s = 0 these add 0.53 over the scorer (per seed 1.10, 0.54, 0.20, 0.86, -0.03). Spec 4.2 says the compliance stream carries no label information at s = 0, so this is either noise between differently trained models or a zero-signal leak the agent could also use; for the negative control of plan Section 6 to settle |
+| Population AUC with listing events as extra positive labels | 0.839 | E12 | As E10 | Far below 0.968, now that the listing count is not a feature; they stay off (D28) |
+| Feature build and scoring of one day, in process | 176 ms median (max 343 ms) for 2,937 known hulls | E12 | As E10 | Same machine. From PostgreSQL 336 to 394 ms for 1,000 hulls (E10 row above; the AIS-only feature set reads the same tables) |
+
 ## Simulator design checks (our own computation, not data)
 
 These come from `scripts/analysis/check_simulator_design.py`, which is in the repo and reproducible, except the two AIS gap rows, which come from the simulator itself through `tests/test_simulator_noise.py`.

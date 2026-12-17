@@ -29,13 +29,23 @@ import redis
 
 from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.consumer import RedisStreamSource, process_message, run_consumer
+from shifting_hulls.features import StreamFeatureStore, load_features
 from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
 from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
 from shifting_hulls.plans import PlanConflict, ShortPlanError, write_plan
+from shifting_hulls.schemas import STREAMS
+from shifting_hulls.scorer import (
+    RiskScorer,
+    TrainingSplit,
+    load_labelled_rows,
+    train_scorer,
+)
 from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.simulator_config import SimulatorConfig
+from shifting_hulls.simulator_loop import RecordingPublisher, run_streams
 from shifting_hulls.stores import PostgresStore
+from shifting_hulls.stream_system import StreamSystem
 from tests.test_schemas import ais_payload, compliance_payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "pipeline"))
@@ -801,16 +811,38 @@ LOOP_CONFIG = SimulatorConfig(
 LOOP_DAYS = 4
 
 
+@pytest.fixture(scope="module")
+def loop_scorer() -> RiskScorer:
+    """A scorer trained in process on two other development seeds of ``LOOP_CONFIG``."""
+    rows = []
+    for seed in (1002, 1003):
+        for method in ("churn_rule", "random"):
+            system = StreamSystem(
+                method, seed, LOOP_CONFIG.inspection_budget, LOOP_CONFIG.clean_cooldown_days
+            )
+            run_streams(seed, LOOP_CONFIG, 6, system, system.decide)
+            rows.extend(system.own_labels())
+    return train_scorer(rows, TrainingSplit(frozenset({1002, 1003}), 6))
+
+
 @pytest.mark.parametrize("method", run_loop.METHODS)
 def test_the_loop_carries_all_three_streams_to_the_database(
     services: Services,
     db: psycopg.Connection,
     redis_client: redis.Redis,
     method: str,
+    request: pytest.FixtureRequest,
 ) -> None:
     """Acceptance: simulator to consumer to database, row counts per stream."""
+    scorer = request.getfixturevalue("loop_scorer") if method == "scorer" else None
     run = run_loop.run_loop(
-        1001, LOOP_CONFIG, LOOP_DAYS, method, services.redis_url, services.postgres_dsn
+        1001,
+        LOOP_CONFIG,
+        LOOP_DAYS,
+        method,
+        services.redis_url,
+        services.postgres_dsn,
+        scorer=scorer,
     )
 
     stored = {
@@ -935,3 +967,149 @@ def test_the_schema_upgrades_an_existing_database_and_stays_idempotent(
                 )
         finally:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+# -- Feature service and scorer (issue #15) ---------------------------------
+
+
+def _same(left: object, right: object) -> bool:
+    # json keeps NaN, which == does not.
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def _store_from_redis(client: redis.Redis) -> StreamFeatureStore:
+    store = StreamFeatureStore()
+    for stream in STREAMS:
+        for _entry_id, fields in client.xrange(stream):
+            store.xadd(stream, fields)
+    return store
+
+
+def test_sql_and_in_process_features_plans_and_labels_agree(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+) -> None:
+    """The two backends of the feature service are one definition."""
+    days = 6
+    run_loop.run_loop(
+        1001, LOOP_CONFIG, days, "churn_rule", services.redis_url, services.postgres_dsn
+    )
+    store = _store_from_redis(redis_client)
+    for day in range(days + 1):
+        assert _same(load_features(db, day), store.features(day)), day
+
+    # The in-process system makes the same plans from the same records.
+    system = StreamSystem(
+        "churn_rule", 1001, LOOP_CONFIG.inspection_budget, LOOP_CONFIG.clean_cooldown_days
+    )
+    run = run_streams(1001, LOOP_CONFIG, days, system, system.decide)
+    stored = db.execute(
+        "SELECT p.day, i.imo FROM plans p JOIN plan_items i USING (plan_id) "
+        "WHERE p.status IN ('accepted', 'fallback') ORDER BY p.day, i.imo"
+    ).fetchall()
+    assert stored == sorted((r.day, r.imo) for r in run.results)
+
+    # And the training query returns the labels the in-process system has.
+    assert _same(
+        [(r.day, r.imo, r.label, r.features) for r in load_labelled_rows(db, 1001, days)],
+        [(r.day, r.imo, r.label, r.features) for r in system.own_labels(days)],
+    )
+
+
+def test_training_needs_nothing_but_the_clean_tables(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+) -> None:
+    """Acceptance: the training query cannot reach anything but clean_* tables."""
+    run_loop.run_loop(1001, LOOP_CONFIG, 6, "random", services.redis_url, services.postgres_dsn)
+    role = f"feature_reader_{uuid.uuid4().hex[:8]}"
+    db.execute(f"CREATE ROLE {role} NOLOGIN")
+    try:
+        db.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
+        db.execute(f"GRANT SELECT ON clean_ais, clean_compliance, clean_results TO {role}")
+        db.execute(f"SET ROLE {role}")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            db.execute("SELECT count(*) FROM raw_messages")
+        rows = load_labelled_rows(db, 1001, 6)
+        assert rows and any(r.label for r in rows)
+        train_scorer(rows, TrainingSplit(frozenset({1001}), 6))
+    finally:
+        db.execute("RESET ROLE")
+        db.execute(f"DROP OWNED BY {role}")
+        db.execute(f"DROP ROLE {role}")
+
+
+def test_the_scorer_loop_can_retrain_from_the_database(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+    loop_scorer: RiskScorer,
+) -> None:
+    run = run_loop.run_loop(
+        1001,
+        LOOP_CONFIG,
+        LOOP_DAYS,
+        "scorer",
+        services.redis_url,
+        services.postgres_dsn,
+        scorer=loop_scorer,
+        retrain_day=2,
+    )
+    assert not run.skipped_days
+    reasons = db.execute("SELECT DISTINCT reason LIKE '%%risk score' FROM plan_items").fetchall()
+    assert reasons == [(True,)]
+
+
+#: The latency check: one day of the default fleet at the configured AIS rate.
+LATENCY_DAYS = 10
+
+
+def test_scoring_one_day_of_the_full_fleet_from_postgres_is_fast(
+    services: Services,
+    db: psycopg.Connection,
+    loop_scorer: RiskScorer,
+) -> None:
+    """Acceptance: features and scores for 1000+ hulls well inside the daily cycle."""
+    config = SimulatorConfig()
+    publisher = RecordingPublisher()
+    run_streams(1001, config, LATENCY_DAYS, publisher, lambda day: None)
+    store = StreamFeatureStore()
+    for name, fields in publisher.entries:
+        store.xadd(name, fields)
+    columns = (
+        "ts, mmsi, imo, name, flag, call_sign, lat, lon, sog, cog, heading, nav_status, "
+        "draft, ship_type"
+    )
+    with db.cursor() as cursor:
+        with cursor.copy(f"COPY clean_ais (message_id, {columns}) FROM STDIN") as copy:
+            for index, message in enumerate(publisher.messages("ais")):
+                copy.write_row(
+                    [f"latency-{index}"] + [message[c.strip()] for c in columns.split(",")]
+                )
+        for message in publisher.messages("compliance"):
+            cursor.execute(
+                "INSERT INTO clean_compliance (message_id, event_id, event_type, imo, name, "
+                "mmsi, event_time, publish_time, note) VALUES "
+                "(%(event_id)s, %(event_id)s, %(event_type)s, %(imo)s, %(name)s, %(mmsi)s, "
+                "%(event_time)s, %(publish_time)s, %(note)s)",
+                message,
+            )
+    db.execute("ANALYZE clean_ais")
+
+    timings = []
+    for _ in range(3):
+        start = time.perf_counter()
+        features = load_features(db, LATENCY_DAYS)
+        loop_scorer.rank(features)
+        timings.append(time.perf_counter() - start)
+    print(
+        f"\nPostgreSQL feature build + scoring, day {LATENCY_DAYS}, {len(features)} hulls, "
+        f"{config.messages_per_hull_per_day} AIS messages per hull-day: "
+        f"{', '.join(f'{t * 1000:.0f} ms' for t in timings)}"
+    )
+    assert len(features) >= config.n_hulls
+    assert _same(features, store.features(LATENCY_DAYS))
+    # The daily cycle has minutes; this has to stay at seconds.
+    assert min(timings) < 10

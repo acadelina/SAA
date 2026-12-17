@@ -2,9 +2,10 @@
 
 Reads ``clean_ais`` (written by the ingestion consumer from the simulator's
 AIS stream) and ``clean_results`` (the inspection outcomes), ranks hulls with
-the churn-rule baseline, and writes the top-K eligible hulls as a plan row.
-The churn rule is a crude stand-in for the feature service and risk scorer
-(Section 4 of the Milestone 2 plan).
+the churn-rule baseline or the risk scorer, and writes the top-K eligible
+hulls as a plan row. The scorer (``--method scorer --model PATH``) ranks on the
+feature service's features from the clean tables (``shifting_hulls.features``,
+Section 4 of the Milestone 2 plan); the churn rule stays as the reference.
 
 Every plan goes through the plan validator (``shifting_hulls.plan_validator``),
 on the path the agent's ``submit_inspection_plan`` will use. Eligibility
@@ -19,6 +20,7 @@ are the daily cycle's job, not this script's.
 
 Usage:
     python -I scripts/pipeline/run_day.py --day 0 --budget 20
+    python -I scripts/pipeline/run_day.py --day 3 --method scorer --model models/scorer-dev.txt
 
 Reads DATABASE_URL from the environment (see .env.example), or pass
 --database-url explicitly. ``--config`` takes the K and the cooldown from a
@@ -39,12 +41,14 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import psycopg
 
 from shifting_hulls.baselines import RankedHull, rank_by_churn
+from shifting_hulls.features import load_features
 from shifting_hulls.plan_validator import (
     PlanDecision,
     decide_plan,
@@ -52,11 +56,21 @@ from shifting_hulls.plan_validator import (
     load_identities,
     load_ledger,
 )
-from shifting_hulls.plans import ShortPlanError, write_decision
+from shifting_hulls.plans import (
+    CHURN_SCORE_LABEL,
+    SCORER_SCORE_LABEL,
+    ShortPlanError,
+    write_decision,
+)
+from shifting_hulls.scorer import RiskScorer
 from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.simulator_config import load_config
 
 METHOD = "churn_rule"
+SCORER_METHOD = "scorer"
+
+#: Ranks every known hull for a day, best first, from the database only.
+Ranker = Callable[[psycopg.Connection, int, datetime], list[RankedHull]]
 
 
 def history_cutoff(day: int) -> datetime:
@@ -80,18 +94,40 @@ class DayPlan:
     eligible: int
 
 
-def plan_day(
-    conn: psycopg.Connection, day: int, budget: int, clean_cooldown_days: int
-) -> DayPlan:
-    """Rank, validate and store the churn rule's plan for ``day``.
+def churn_ranker(conn: psycopg.Connection, day: int, before: datetime) -> list[RankedHull]:
+    """The churn rule: distinct MMSIs in ``clean_ais`` before the day."""
+    return rank_by_churn(conn, before)
 
-    Raises ``ShortPlanError`` after logging, when fewer than ``budget``
-    eligible hulls are known and no plan can be executed.
+
+def scorer_ranker(scorer: RiskScorer) -> Ranker:
+    """The risk scorer over the feature service's features for the day."""
+
+    def rank(conn: psycopg.Connection, day: int, before: datetime) -> list[RankedHull]:
+        return scorer.rank(load_features(conn, day))
+
+    return rank
+
+
+def plan_day(
+    conn: psycopg.Connection,
+    day: int,
+    budget: int,
+    clean_cooldown_days: int,
+    *,
+    method: str = METHOD,
+    rank: Ranker = churn_ranker,
+    score_label: str = CHURN_SCORE_LABEL,
+) -> DayPlan:
+    """Rank, validate and store ``method``'s plan for ``day`` (the churn rule by default).
+
+    The plan is the top-K eligible hulls of ``rank``'s ranking, which is also
+    the fallback. Raises ``ShortPlanError`` after logging, when fewer than
+    ``budget`` eligible hulls are known and no plan can be executed.
     """
     before = history_cutoff(day)
     identities = load_identities(conn, before)
     ledger = load_ledger(conn, day, clean_cooldown_days, before=before, identities=identities)
-    ranked = rank_by_churn(conn, before)
+    ranked = rank(conn, day, before)
     ranked_imos = [hull.imo for hull in ranked]
 
     proposed = eligible_top_k(day, ranked_imos, budget=budget, ledger=ledger)
@@ -101,10 +137,11 @@ def plan_day(
     plan_id = write_decision(
         conn,
         decision,
-        method=METHOD,
-        fallback_method=METHOD,
+        method=method,
+        fallback_method=method,
         budget=budget,
         scores={hull.imo: hull.score for hull in ranked},
+        score_label=score_label,
     )
     eligible = sum(1 for imo in ranked_imos if ledger.is_eligible(imo, day))
     return DayPlan(plan_id=plan_id, decision=decision, ranked=ranked, eligible=eligible)
@@ -122,6 +159,8 @@ def main() -> None:
         "--budget", type=int, default=None, help="K, hulls per plan (default: from the config)"
     )
     parser.add_argument("--config", default=None, help="path to a simulator YAML config")
+    parser.add_argument("--method", choices=(METHOD, SCORER_METHOD), default=METHOD)
+    parser.add_argument("--model", default=None, help="scorer model file (--method scorer)")
     parser.add_argument(
         "--database-url", default=os.environ.get("DATABASE_URL"), help="PostgreSQL DSN"
     )
@@ -130,12 +169,27 @@ def main() -> None:
         raise SystemExit(
             "DATABASE_URL is not set (copy .env.example to .env, or pass --database-url)"
         )
+    if args.method == SCORER_METHOD and not args.model:
+        raise SystemExit("--method scorer needs --model (see scripts/analysis/measure_scorer.py)")
     config = load_config(args.config)
     budget = args.budget if args.budget is not None else config.inspection_budget
+    rank: Ranker = churn_ranker
+    method, label = METHOD, CHURN_SCORE_LABEL
+    if args.method == SCORER_METHOD:
+        rank = scorer_ranker(RiskScorer.load(args.model))
+        method, label = SCORER_METHOD, SCORER_SCORE_LABEL
 
     with psycopg.connect(args.database_url, autocommit=True) as conn:
         try:
-            result = plan_day(conn, args.day, budget, config.clean_cooldown_days)
+            result = plan_day(
+                conn,
+                args.day,
+                budget,
+                config.clean_cooldown_days,
+                method=method,
+                rank=rank,
+                score_label=label,
+            )
         except ShortPlanError as error:
             print(f"{error}; the rejected plan was:")
             for reason in error.decision.reasons:

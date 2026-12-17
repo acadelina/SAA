@@ -55,7 +55,7 @@ Once AIS data for a day has reached `clean_ais`, turn it into a logged plan - We
 set -a; . ./.env; set +a
 .venv/bin/python -I scripts/pipeline/run_day.py --day 0 --budget 20
 ```
-This ranks hulls with the churn-rule baseline (`shifting_hulls.baselines`), a crude stand-in for the real feature service and risk scorer, and writes its top-K eligible hulls to the `plans`/`plan_items` tables. Eligibility comes from what the system has stored for earlier days: a caught hull (a `shadow` outcome in `clean_results`) has left the fleet, a clean hull is on cooldown for 7 days, and a hull with no `clean_ais` rows in the 3 days before the plan's day is treated as having left. The plan goes through the plan validator first (see below); `plans.status` says whether it was `accepted`, or `rejected` and replaced by a `fallback`. If fewer than K eligible hulls are known the fallback is stored as `short`, nothing is executed and the script exits with status 1. `--config` takes K and the cooldown from a simulator config. Rerunning the same `--day` is safe when nothing changed: it writes the same plan ids and does not duplicate rows. If the inputs changed since the first run and the plan would differ, it fails with `PlanConflict` instead of leaving two plans for the day.
+This ranks hulls with the churn-rule baseline (`shifting_hulls.baselines`), kept as the reference row (`--method scorer --model ...` uses the risk scorer instead, see below), and writes its top-K eligible hulls to the `plans`/`plan_items` tables. Eligibility comes from what the system has stored for earlier days: a caught hull (a `shadow` outcome in `clean_results`) has left the fleet, a clean hull is on cooldown for 7 days, and a hull with no `clean_ais` rows in the 3 days before the plan's day is treated as having left. The plan goes through the plan validator first (see below); `plans.status` says whether it was `accepted`, or `rejected` and replaced by a `fallback`. If fewer than K eligible hulls are known the fallback is stored as `short`, nothing is executed and the script exits with status 1. `--config` takes K and the cooldown from a simulator config. Rerunning the same `--day` is safe when nothing changed: it writes the same plan ids and does not duplicate rows. If the inputs changed since the first run and the plan would differ, it fails with `PlanConflict` instead of leaving two plans for the day.
 
 ### Inspections, catches and cooldown
 
@@ -92,6 +92,21 @@ for seed in 1001 1002 1003 1004 1005; do
 done
 ```
 A default run publishes about 20 AIS messages per hull per day, so 30 days at N = 1000 is roughly 600,000 messages, each stored in its own transaction; a config with a lower `messages_per_hull_per_day` is much faster when AIS volume does not matter. What the compliance stream reveals at each strength is measured by `python -I scripts/analysis/measure_compliance_stream.py` (E8, in-process, no database).
+
+### Feature service and risk scorer
+
+`shifting_hulls.features` builds per-hull features as of the start of a day from data published before it: identity churn, AIS silences, ship type and compliance event counts and recency (D27). The scorer uses the AIS features only: text hints and every compliance feature are computed for the agent, and spec 4.1 reserves those channels for it. `load_features(conn, day)` computes them from `clean_ais` and `clean_compliance`; `StreamFeatureStore` computes the same features in process from the published stream records, and an integration test checks they are equal. The risk scorer (`shifting_hulls.scorer`, LightGBM) is trained only on the system's own inspection outcomes joined with the features each plan was made from (selective labels, D28). The split by time and by seed is checked in code, and a scorer refuses to score a seed it was trained on (D29). `tests/test_scorer_leakage.py` shows that the simulator's hidden labels cannot reach training.
+
+Train the scorer on the development seeds, measure it against the churn rule and the random picker (E10 to E12), and save the frozen scorer for the evaluation seeds:
+```sh
+.venv/bin/python -I scripts/analysis/measure_scorer.py --save models/scorer-dev.txt
+```
+It runs in process with 2 AIS messages per hull-day by default (`--messages 20` for the configured rate) and takes a few minutes. Then plan with it from the database, for one day or for a whole run; `--retrain-day 15` gives the drift condition, which retrains the scorer on day 15 on its own outcomes:
+```sh
+.venv/bin/python -I scripts/pipeline/run_day.py --day 3 --method scorer --model models/scorer-dev.txt
+.venv/bin/python -I scripts/pipeline/run_loop.py --seed 2001 --method scorer --model models/scorer-dev.txt
+```
+`models/` is not committed. The churn rule stays available as `--method churn_rule`, as the reference row.
 
 Integration tests exercise the real PostgreSQL and Redis through an isolated Docker Compose project. They use a unique project name and free host ports (override with `IT_REDIS_PORT` and `IT_POSTGRES_PORT`), apply `sql/001_init.sql`, and remove their containers and volumes when they finish:
 ```sh
