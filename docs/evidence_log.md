@@ -64,3 +64,15 @@ Code in `scripts/backtest/`, design fixed before any control was fetched in [doc
 | AUC of the same features over full history, no cutoff | Rate (`mmsi_rate`) 0.84 overall, 0.78 within tankers; count (`n_mmsi`) 0.90 overall, 0.86 within tankers | Same features, cutoff removed | Exploratory, run after the main result | The rate reproduces the pilot's 0.84 and 0.77; the count matches the 0.89 implied by the churn rule's 12.5 catches. The pilot cohort was 149 hulls per side, this one is 182 and 766, so the match is descriptive rather than a replication |
 | Prospective AUC of a logistic model on all features, temporal holdout | 0.78 all hulls, 0.64 tankers | Same | Train on positives listed 2024-06 to 2024-12, test on those listed 2025-02 | Only positives are split by date, so this is a weak temporal test |
 | Rows classified as tankers among positives against controls | 182 of 182 against 121 of 766 | Same | GFW vessel class containing "tanker" | The all-hull comparison partly measures ship type, not churn |
+
+## Local LLM stand-ins (our own measurement, not the real serving stack)
+
+Free OpenAI-compatible servers used to develop against before the vLLM GPU pod of Section 4 exists. LM Studio is not vLLM and none of these models is a 14B candidate, so these figures say nothing about the real model's speed or quality. Setup in the "Local LLM (vLLM)" section of the README.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Generation speed without a GPU | About 3 to 4 tokens per second | Team count, unverified | Reported in PR #6: Qwen2.5-3B and Qwen3.5-4B in LM Studio on laptop A, an Intel Core i5-8350U with no GPU, CPU only | Not re-checked; one laptop; LM Studio's runtime with quantized weights, not vLLM |
+| Model load time without a GPU | 11 to 25 s | Team count, unverified | Reported in PR #6: loading a model in LM Studio on laptop A | Not re-checked; same laptop |
+| Reasoning share of a thinking model's reply | 187 of 200 generated tokens, 56 s for one sentence | Team count, unverified | Reported in PR #6: Qwen3.5-4B in LM Studio on laptop A, reasoning left on | Not re-checked; one prompt; `reasoning_effort=none` removes it |
+| Reasoning tokens before a one-word reply | 245 to 382 tokens | Our measurement, 3 calls | Qwen3-8B in LM Studio on laptop B, an Intel Core i9-13900HX with an RTX 5070 Ti Laptop GPU (12 GB), prompt "Reply with exactly one word: ready.", `temperature=0`, token counts as reported by the server | Why `check_vllm.py` now asks for up to 1024 tokens; laptop B has a GPU, unlike laptop A |
+| Time for that reply, model already loaded | About 3 s with reasoning on, 0.2 s and 2 completion tokens with `reasoning_effort=none` | Our measurement, 2 calls each | Same setup as the row above, wall time of the HTTP call | GPU timing; says nothing about the CPU-only laptop A |
