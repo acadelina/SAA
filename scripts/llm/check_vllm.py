@@ -38,20 +38,18 @@ from typing import Any
 
 from openai import APIConnectionError, APIStatusError, OpenAI
 
+from shifting_hulls.llm import parse_positive_int, strip_thinking
+
 EXPECTED_WORD = "ready"
 PROMPT = f"Reply with exactly one word: {EXPECTED_WORD}."
 # Thinking models spend their budget on reasoning first: Qwen3 used about
 # 190 tokens before a one-word reply, so 16 tokens always truncated.
 DEFAULT_MAX_TOKENS = 1024
 
-# Some servers return the reasoning inline as <think>...</think> before the
-# reply instead of in a separate field.
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-
 
 def reply_words(content: str) -> list[str]:
     """The reply's words, lower-cased, without thinking blocks or punctuation."""
-    return re.findall(r"[a-z]+", _THINK_BLOCK.sub(" ", content).lower())
+    return re.findall(r"[a-z]+", strip_thinking(content).lower())
 
 
 def check_answer(content: str | None, finish_reason: str | None) -> str | None:
@@ -70,15 +68,7 @@ def check_answer(content: str | None, finish_reason: str | None) -> str | None:
 
 def parse_max_tokens(raw: str | None) -> int:
     """The token budget from VLLM_CHECK_MAX_TOKENS; ValueError if it is not a positive integer."""
-    if raw is None or not raw.strip():
-        return DEFAULT_MAX_TOKENS
-    try:
-        value = int(raw)
-    except ValueError:
-        raise ValueError(f"VLLM_CHECK_MAX_TOKENS must be a whole number, got {raw!r}") from None
-    if value < 1:
-        raise ValueError(f"VLLM_CHECK_MAX_TOKENS must be at least 1, got {value}")
-    return value
+    return parse_positive_int("VLLM_CHECK_MAX_TOKENS", raw, DEFAULT_MAX_TOKENS)
 
 
 def main() -> int:

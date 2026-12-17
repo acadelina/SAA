@@ -3,7 +3,8 @@
 :func:`build_server` wraps one day's :class:`~shifting_hulls.agent_tools.DayView`
 in a FastMCP server (the official MCP Python SDK) with the plan's five tools:
 
-* ``get_shortlist(m)``: the top-m hulls by risk score, with eligibility and features;
+* ``get_shortlist(m, eligible_only)``: the top-m hulls by risk score, with
+  eligibility and features (only the eligible ones, if asked);
 * ``get_timeline(imo)``: the AIS identities linked to a hull, with dates and fixes;
 * ``get_events(imo)``: the compliance events linked to a hull;
 * ``resolve_identity(records)``: the resolver's verdict on two or more identities;
@@ -170,14 +171,15 @@ def build_server(view: DayView, resolve: Resolve = track_match) -> DaySession:
     session = DaySession(view, server)
 
     @server.tool()
-    def get_shortlist(m: int = DEFAULT_SHORTLIST) -> dict[str, Any]:
+    def get_shortlist(m: int = DEFAULT_SHORTLIST, eligible_only: bool = False) -> dict[str, Any]:
         """Top-m hulls by risk score (riskiest first; m from 1 to all known hulls).
 
         Each hull has its rank, score (0-1), whether it may be inspected
-        today (eligible, or blocked_reason) and its features. Also returns
-        the budget K and how many hulls are known and eligible.
+        today (eligible, or blocked_reason) and its features. With
+        eligible_only, only hulls that may be inspected today are listed.
+        Also returns the budget K and how many hulls are known and eligible.
         """
-        return agent_tools.shortlist(view, m)
+        return agent_tools.shortlist(view, m, eligible_only)
 
     @server.tool()
     def get_timeline(imo: str) -> dict[str, Any]:

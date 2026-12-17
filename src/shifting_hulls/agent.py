@@ -14,7 +14,10 @@ agent that awaits, so an agent calls its model with an async client.
 
 :func:`stub_agent` is the plan's Week 4 stub: it reads the shortlist and
 submits the scorer's top K eligible hulls, on exactly the path the real
-agent's plan takes. Its plans therefore equal the scorer's.
+agent's plan takes. Its plans therefore equal the scorer's. The LLM agent is
+``shifting_hulls.llm_agent``. An :class:`AgentSetup` is what an agent method
+needs to run: the agent, the resolver behind its ``resolve_identity`` tool,
+and what to record with each day's plan (the model and prompt versions).
 
 **What this module may know.** Only what the tools return.
 """
@@ -23,8 +26,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from mcp import ClientSession
@@ -47,6 +50,16 @@ DEFAULT_TIMEOUT_SECONDS = 300.0
 
 class ToolCallError(RuntimeError):
     """A tool call came back as an error result."""
+
+
+@dataclass(frozen=True)
+class AgentSetup:
+    """An agent method: the agent, its resolver, and what to record about them."""
+
+    agent: Agent
+    resolve: Resolve = track_match
+    #: Stored with each day's plan (``plans.detail``): model id and prompt versions.
+    info: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
