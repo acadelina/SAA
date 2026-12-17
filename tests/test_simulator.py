@@ -519,3 +519,36 @@ def test_load_config_rejects_unsupported_inspection_settings(
 
 def test_a_longer_replacement_delay_is_accepted_for_sensitivity_runs() -> None:
     assert SimulatorConfig(replacement_delay_days=2).replacement_delay_days == 2
+
+
+def test_compliance_settings_default_to_the_spec_values() -> None:
+    config = SimulatorConfig()
+    # simulation_rules.md 4.2: 5% per hull-day for both groups, a 5% generic
+    # remark, and 4.3: s = 0.50 is the default reporting point.
+    assert config.compliance_event_rate == 0.05
+    assert config.generic_remark_rate == 0.05
+    assert config.text_signal == 0.5
+    assert config.coupling_signal == 0.5
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"compliance_event_rate": 1.5}, "compliance_event_rate must be between 0.0 and 1.0"),
+        ({"text_signal": -0.1}, "text_signal must be between 0.0 and 1.0"),
+        ({"coupling_signal": "high"}, "coupling_signal must be a number"),
+        ({"generic_remark_rate": True}, "generic_remark_rate must be a number"),
+        (
+            {"compliance_listing_share": 0.6, "compliance_detention_share": 0.6},
+            "must not exceed 1",
+        ),
+        ({"compliance_delay_mean_hours": -1}, "compliance_delay_mean_hours must be between"),
+    ],
+)
+def test_load_config_rejects_compliance_settings_outside_their_domain(
+    tmp_path: Path, override: dict[str, object], message: str
+) -> None:
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(override))
+    with pytest.raises(ValueError, match=message):
+        load_config(path)

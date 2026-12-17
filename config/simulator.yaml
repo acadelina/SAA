@@ -93,3 +93,26 @@ caught_shadow_action: remove_and_replace
 replacement_delay_days: 1
 clean_cooldown_days: 7
 clean_turnover: matched
+
+# Compliance stream, stream B (plan Section 2.2, simulation_rules.md 4.2).
+# All assumptions; no compliance rate has been measured (see
+# docs/evidence_log.md). compliance_event_rate is per hull-day and the same
+# for shadow and clean hulls, as spec 4.2 requires. Listing and detention
+# shares; the rest are registry changes. Publish delay is exponential with
+# the mean below, capped at the maximum. An event that would report neither
+# the IMO nor an MMSI reports the IMO.
+compliance_event_rate: 0.05
+compliance_listing_share: 0.10
+compliance_detention_share: 0.30
+compliance_delay_mean_hours: 24.0
+compliance_delay_max_hours: 168.0
+compliance_imo_reported_rate: 0.7
+compliance_mmsi_reported_rate: 0.5
+compliance_name_reported_rate: 0.8
+
+# Signal strength (simulation_rules.md 4.2 and 4.3): s_text and s_couple,
+# each in [0, 1]; 0.5 is the default reporting point, 0 the negative
+# control. generic_remark_rate is the label-independent remark share.
+text_signal: 0.5
+coupling_signal: 0.5
+generic_remark_rate: 0.05

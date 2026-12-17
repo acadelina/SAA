@@ -343,6 +343,50 @@ def test_inspect_must_come_before_the_days_ais() -> None:
         world.inspect(0, oracle_plan(world, 0), "p")
 
 
+def test_identity_changes_are_the_hand_overs_ais_shows() -> None:
+    """Day-0 and replacement hand-overs and in-run churn are all recorded once."""
+    config = SimulatorConfig(
+        n_hulls=200,
+        shadow_fraction=0.1,
+        inspection_budget=10,
+        messages_per_hull_per_day=2,
+        shadow_mmsi_churn_per_year=40.0,
+        clean_mmsi_churn_per_year=20.0,
+    )
+    world = SimulatedWorld(1001, config)
+    day0 = {hull.imo: hull for hull in world.fleet.hulls}
+    kinds = {"day0": 0, "entry": 0, "churn": 0}
+
+    for day in range(4):
+        world.start_day(day)
+        mmsi_before = {imo: world.hull(imo).mmsi for imo in world.in_service_imos()}
+        world.inspect(day, oracle_plan(world, day), f"p-{day:04d}")
+        world.generate_ais(day)
+        for change in world.identity_changes(day):
+            assert change.day == day
+            assert change.at == EPOCH + timedelta(days=day)
+            assert change.old_mmsi != change.new_mmsi
+            hull = world.hull(change.imo)
+            if change.old_mmsi == mmsi_before.get(change.imo):
+                kinds["churn"] += 1
+                assert hull.mmsi == change.new_mmsi
+                assert change.kind == "churn"
+            elif day == 0 and change.imo in day0:
+                kinds["day0"] += 1
+                assert change.old_mmsi == hull.prior_mmsis[-1]
+                assert change.kind == "warm_start"
+            else:
+                kinds["entry"] += 1
+                assert world.entry_day(change.imo) == day
+                assert change.old_mmsi == hull.prior_mmsis[-1]
+                assert change.kind == "entry"
+        world.end_day(day)
+
+    assert kinds["day0"] == sum(1 for hull in day0.values() if hull.prior_mmsis)
+    assert kinds["entry"] > 0
+    assert kinds["churn"] > 0
+
+
 def test_end_day_logs_the_daily_counts(caplog: pytest.LogCaptureFixture) -> None:
     """Spec 1.3 and 1.4: the day's diagnostic counts are logged, all of them."""
     world = SimulatedWorld(1001)

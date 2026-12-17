@@ -4,10 +4,11 @@ Defaults match the notation and calibration sections of
 ``docs/specs/simulation_rules.md`` (N = 1000 hulls, 5% shadow at day 0) and
 the measured marginals in Section 2 and Section 5 of the Milestone 2 plan:
 MMSI churn, concurrent MMSIs and the Danish AIS missing-field rates. The
-fleet, the AIS stream and the inspection rules of ``simulation_rules.md``
-Section 1 (``simulator_world``) are configured here. Compliance events, hull
-adaptation and the signal-strength channels are later milestones and are not
-modelled yet.
+fleet, the AIS stream, the inspection rules of ``simulation_rules.md``
+Section 1 (``simulator_world``) and the compliance stream with its two
+signal-strength channels (Section 4.2, ``simulator_compliance``) are
+configured here. Hull adaptation is a later milestone and is not modelled
+yet.
 
 Every field has a default so ``SimulatorConfig()`` alone is a valid
 configuration; a YAML file only needs to list the values it overrides.
@@ -192,8 +193,39 @@ class SimulatorConfig:
     # newcomer a shadow hull; keep it for sensitivity runs.
     clean_turnover: str = "matched"
 
+    # Compliance stream, stream B (plan Section 2.2, simulation_rules.md
+    # Section 4.2), in its own block after the inspection settings. Every
+    # value here is an assumption: the project has no measured compliance
+    # rate (docs/evidence_log.md). Checked by ``__post_init__``.
+    #
+    # Chance that a hull in service has one compliance event on a given day.
+    # The same for shadow and clean hulls: spec 4.2 draws events per
+    # hull-day at a base rate of 5%, not per identity change.
+    compliance_event_rate: float = 0.05
+    # Shares of those events that are listings and port-state detentions;
+    # the rest are registry changes. The same mix for both groups.
+    compliance_listing_share: float = 0.10
+    compliance_detention_share: float = 0.30
+    # Delay from event_time to publish_time: exponential with this mean in
+    # hours, capped at the maximum ("hours or days later", plan 2.2).
+    compliance_delay_mean_hours: float = 24.0
+    compliance_delay_max_hours: float = 168.0
+    # Chance that an event reports each identifier ("often incomplete").
+    # An event that would report neither the IMO nor an MMSI reports the IMO.
+    compliance_imo_reported_rate: float = 0.7
+    compliance_mmsi_reported_rate: float = 0.5
+    compliance_name_reported_rate: float = 0.8
+    # Signal strength, s_text and s_couple of spec 4.2, each in [0, 1]. The
+    # default is the spec's default reporting point, 0.50 (Section 4.3).
+    text_signal: float = 0.5
+    coupling_signal: float = 0.5
+    # Share of all hulls, shadow and clean alike, whose events carry a
+    # generic registry remark that names no real prior identity (spec 4.2).
+    generic_remark_rate: float = 0.05
+
     def __post_init__(self) -> None:
         _check_inspection_settings(self)
+        _check_compliance_settings(self)
 
 
 #: The only value of ``caught_shadow_action`` the spec allows (Section 1.2).
@@ -227,6 +259,43 @@ def _check_inspection_settings(config: SimulatorConfig) -> None:
     _require_int("inspection_budget", config.inspection_budget, 1)
     _require_int("replacement_delay_days", config.replacement_delay_days, 1)
     _require_int("clean_cooldown_days", config.clean_cooldown_days, 0)
+
+
+def _require_number(name: str, value: object, minimum: float, maximum: float) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number, got {value!r}")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}, got {value}")
+
+
+def _check_compliance_settings(config: SimulatorConfig) -> None:
+    """Reject compliance and signal settings outside their domains."""
+    for name in (
+        "compliance_event_rate",
+        "compliance_listing_share",
+        "compliance_detention_share",
+        "compliance_imo_reported_rate",
+        "compliance_mmsi_reported_rate",
+        "compliance_name_reported_rate",
+        "text_signal",
+        "coupling_signal",
+        "generic_remark_rate",
+    ):
+        _require_number(name, getattr(config, name), 0.0, 1.0)
+    if config.compliance_listing_share + config.compliance_detention_share > 1.0:
+        raise ValueError(
+            "compliance_listing_share + compliance_detention_share must not exceed 1; "
+            "the rest of the events are registry changes"
+        )
+    _require_number(
+        "compliance_delay_max_hours", config.compliance_delay_max_hours, 0.0, float("inf")
+    )
+    _require_number(
+        "compliance_delay_mean_hours",
+        config.compliance_delay_mean_hours,
+        0.0,
+        float("inf"),
+    )
 
 
 def load_config(path: str | Path | None) -> SimulatorConfig:

@@ -34,12 +34,14 @@ from shifting_hulls.interfaces import StreamRecord
 from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
 from shifting_hulls.plans import PlanConflict, ShortPlanError, write_plan
 from shifting_hulls.simulator_ais import EPOCH
+from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.stores import PostgresStore
 from tests.test_schemas import ais_payload, compliance_payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "pipeline"))
 
 import run_day  # noqa: E402
+import run_loop  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -787,6 +789,73 @@ def test_identities_from_stored_ais_reject_two_mmsis_of_one_hull(
         "one hull is one plan item (simulation_rules.md 1.5)",
     )
     assert decision.hulls == ("9300003", "9300004")
+
+
+LOOP_CONFIG = SimulatorConfig(
+    n_hulls=200,
+    shadow_fraction=0.1,
+    inspection_budget=5,
+    messages_per_hull_per_day=3,
+    compliance_event_rate=0.1,
+)
+LOOP_DAYS = 4
+
+
+@pytest.mark.parametrize("method", run_loop.METHODS)
+def test_the_loop_carries_all_three_streams_to_the_database(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+    method: str,
+) -> None:
+    """Acceptance: simulator to consumer to database, row counts per stream."""
+    run = run_loop.run_loop(
+        1001, LOOP_CONFIG, LOOP_DAYS, method, services.redis_url, services.postgres_dsn
+    )
+
+    stored = {
+        stream: db.execute(f"SELECT count(*) FROM clean_{stream}").fetchone()[0]
+        for stream in ("ais", "compliance", "results")
+    }
+    assert stored == run.published
+    assert all(count > 0 for count in stored.values())
+    assert db.execute("SELECT count(*) FROM raw_messages").fetchone()[0] == sum(stored.values())
+    assert db.execute("SELECT count(*) FROM quarantine").fetchone()[0] == 0
+    assert stored["results"] == LOOP_DAYS * LOOP_CONFIG.inspection_budget
+
+    # Exactly one result per hull of each day's executed plan, and no other.
+    for day in range(LOOP_DAYS):
+        plan = db.execute(
+            "SELECT plan_id FROM plans WHERE day = %s AND status IN ('accepted', 'fallback')",
+            (day,),
+        ).fetchall()
+        assert len(plan) == 1
+        planned = db.execute(
+            "SELECT imo FROM plan_items WHERE plan_id = %s ORDER BY imo", (plan[0][0],)
+        ).fetchall()
+        results = db.execute(
+            "SELECT imo FROM clean_results WHERE day = %s AND plan_id = %s ORDER BY imo",
+            (day, plan[0][0]),
+        ).fetchall()
+        assert results == planned
+    assert db.execute("SELECT count(DISTINCT day) FROM clean_results").fetchone()[0] == LOOP_DAYS
+
+    # Every stored compliance event was published no later than the run's end.
+    last = db.execute("SELECT max(publish_time) FROM clean_compliance").fetchone()[0]
+    assert last < EPOCH + timedelta(days=LOOP_DAYS)
+
+
+def test_the_loop_refuses_a_database_that_is_not_empty(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+) -> None:
+    _insert_result(db, 0, "9300001", "clean")
+    with pytest.raises(RuntimeError, match="table clean_results has 1 rows"):
+        run_loop.run_loop(
+            1001, LOOP_CONFIG, 1, "random", services.redis_url, services.postgres_dsn
+        )
+    assert redis_client.xlen("ais") == 0
 
 
 def test_a_hull_silent_for_the_liveness_window_is_treated_as_having_left(

@@ -72,6 +72,29 @@ These come from `scripts/analysis/check_simulator_design.py`, which is in the re
 | Implied AUC of the churn rule's 12.5 of 20 at 5% prevalence | About 0.89 | Our binormal approximation, checked against the [time split backtest](backtest/time_split_results.md#where-the-pilot-figure-comes-from) | Equal-variance binormal, precision@20 at 5% prevalence; compared with the backtest's full-history AUCs, no cutoff | Consistent with the 0.84, not a contradiction. Over each hull's full identity history the MMSI count (`n_mmsi`) scores 0.901 overall and 0.862 within tankers, close to the 0.89 implied by 12.5. The 0.84 and 0.77 are reproduced by the per-year rate (`mmsi_rate`: 0.840 overall, 0.776 within tankers), which at this setting implies about 9.5 of 20. Both pilot figures are retrospective full-history numbers, one for the count and one for the rate. Caveats: the backtest cohort (182 positives, 766 controls) is not the pilot's (149 per side), so the match is descriptive; and the binormal step is still an approximation with a distributional assumption |
 
 
+## Compliance stream rates (assumptions, and our own measurement on the simulator)
+
+No compliance rate has been measured in this project: the pilot and the backtest used OpenSanctions for labels and listing dates, not for event rates, so every rate of stream B is an assumption. The first table lists them; the second measures what the stream then reveals about the label (E8). Values are in `config/simulator.yaml`; reasons in decisions D18 to D21. The measurements were re-run with matched clean turnover (the default from #12), so clean newcomers and their entry hand-overs are included.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Compliance events per hull-day, shadow and clean | 5% (about 50 a day at N = 1000) | Assumption, fixed in `simulation_rules.md` 4.2 | Not measured | More than the plan's "a few events per simulated day"; the spec wins (D21) |
+| Event type mix | 10% listing, 30% detention, 60% registry change | Assumption, ours | Not measured | The same mix for both groups, so listings carry no label (D18) |
+| Publish delay after the event | Exponential, mean 24 hours, capped at 7 days | Assumption, ours | Not measured | Plan 2.2 says only "hours or days later" |
+| Identifiers an event reports | IMO 70%, MMSI 50%, name 80%; the IMO when neither number would be reported | Assumption, ours | Not measured | Plan 2.2: "often incomplete" |
+| Hulls with a generic registry remark | 5% of all hulls | Assumption, fixed in `simulation_rules.md` 4.2 | Not measured | Label-independent by construction |
+| Signal strengths s_text = s_couple | 0, 0.25, 0.5, 1; default 0.5 | Assumption, `simulation_rules.md` 4.3 | Not measured | The headline result is a curve over these values |
+| Events per hull-day at s = 0 | 0.049 shadow, 0.050 clean | `scripts/analysis/measure_compliance_stream.py` (E8) | 5 development seeds, 30 days, random picker, matched clean turnover | The spec's s = 0 check; also a unit test |
+| In-run identity changes with a matching event at s = 0 | 2.1% shadow (140 changes), 2.0% clean (1,944) | Same | Churn and newcomers' entry hand-overs; same IMO or MMSI, published within 1 day | Chance matches from the base rate. The day-0 end of the warm-start history is not coupled and not counted (D19) |
+| In-run identity changes with a matching event at s = 0.25, 0.5 and 1 | Shadow 30.0%, 57.1% and 100%; clean 2.0% | Same | Same | Most shadow changes are replacements' entry hand-overs |
+| Events per hull-day at s = 0.25, 0.5 and 1, hulls whose thinning windows close inside the run | Shadow 0.048, 0.050 and 0.049; clean 0.050 | Same | Shadow hulls with every coupled change at least 20 days before they leave or the run ends | The coupled event replaces base events in the following 20 days, so counts match at every s (D19) |
+| Same, over all hull-days | Shadow 0.051, 0.054 and 0.057; clean 0.050 | Same | Same | A hull caught, or a run ending, inside a window keeps the coupled event without the full thinning. Caught hulls are no longer eligible, so a system gains nothing from it |
+| Hulls with events whose remark names a real prior MMSI | 0 at s = 0; shadow 0.242, 0.434, 0.945 at s = 0.25, 0.5, 1; clean 0 | Same | Remark checked against the hull's prior MMSIs | Shadow hulls with no prior MMSI cannot carry a checkable hint (D20) |
+| Catches per day of label-blind compliance probes, s = 0 | Random 1.02; first event most recent 1.11; most events 0.67; newcomer with an event on arrival 1.05; event soon after an identity change seen in AIS 1.04 | `tests/test_compliance_leak.py` (run as a script for the values) | 5 development seeds, 30 days, K = 20, probes read only the published streams, 2 AIS messages per hull-day | No label through event timing, counts or newcomer status. "Most events" falls below random because hulls longest in the fleet are the clean survivors |
+| Same probes at s = 0.5 | 1.53, 0.77, 1.50 and 1.44 | Same | Same | Counts carry no signal; the lift is the timing of events around identity changes, entry hand-overs included |
+| Same probes at s = 1 | 2.63, 0.88, 4.43 and 4.37 | Same | Same | Same |
+| Arrival probe on a stream that wrongly records an event when a shadow replacement enters, s = 0 | 5.55 | Same | Same | Shows the probe would see a compliance newcomer leak |
+
 ## Time split backtest of the churn signal (real data, our own measurement)
 
 Code in `scripts/backtest/`, design fixed before any control was fetched in [docs/backtest/time_split_design.md](backtest/time_split_design.md), full tables in [docs/backtest/time_split_results.md](backtest/time_split_results.md). Data: OpenSanctions maritime export and Global Fishing Watch vessel identity, both of 17 November 2026.
