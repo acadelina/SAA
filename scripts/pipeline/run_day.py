@@ -247,6 +247,13 @@ def main() -> None:
         "--model", default=None, help="scorer model file (every method but churn_rule)"
     )
     parser.add_argument(
+        "--agent-timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help=f"seconds an agent may take before the day falls back "
+        f"(default {DEFAULT_TIMEOUT_SECONDS:g})",
+    )
+    parser.add_argument(
         "--database-url", default=os.environ.get("DATABASE_URL"), help="PostgreSQL DSN"
     )
     args = parser.parse_args()
@@ -287,6 +294,7 @@ def main() -> None:
                     scorer,
                     method=args.method,
                     setup=setup,
+                    timeout_seconds=args.agent_timeout,
                 )
             elif args.method == SCORER_METHOD:
                 assert scorer is not None

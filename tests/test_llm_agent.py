@@ -6,6 +6,7 @@ scripted replies and keep every request.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import random
@@ -219,6 +220,24 @@ def test_the_agent_method_plans_day_by_day_in_process() -> None:
     ]
     with pytest.raises(ValueError, match="needs an agent"):
         StreamSystem("agent", 1001, 5, 7, scorer=small_scorer())
+
+
+def test_the_stream_system_stops_an_agent_day_at_its_deadline() -> None:
+    async def stalls(session: Any, budget: int) -> None:
+        await asyncio.sleep(30)
+
+    system = StreamSystem(
+        "agent",
+        1001,
+        SMALL.inspection_budget,
+        SMALL.clean_cooldown_days,
+        scorer=small_scorer(),
+        agent=AgentSetup(stalls),
+        agent_timeout_seconds=0.2,
+    )
+    run_streams(1001, SMALL, 1, system, system.decide)
+    result = system.agent_results[0]
+    assert result.decision.fell_back and "timed out after 0.2 s" in (result.error or "")
 
 
 def test_the_agent_setup_records_the_model_and_prompt_versions() -> None:

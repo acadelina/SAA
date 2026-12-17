@@ -20,8 +20,9 @@ outcomes and the AIS sightings of the last ``liveness_days`` days. Methods:
   (``shifting_hulls.agent``), here the stub that submits the scorer's top-K;
 * ``agent``: the LLM agent and the LLM resolver (``shifting_hulls.llm_agent``),
   passed in as ``agent=llm_agent_setup(LLMSettings.from_env())``.
-  Agent methods need a scorer for the shortlist and the fallback, and keep
-  each day's :class:`~shifting_hulls.agent.AgentResult` (``agent_results``).
+  Agent methods need a scorer for the shortlist and the fallback, stop an
+  agent after ``agent_timeout_seconds`` (``run_agent_day``'s deadline), and
+  keep each day's :class:`~shifting_hulls.agent.AgentResult` (``agent_results``).
 
 Every decision keeps the features it was made from (``features_by_day``), so
 the system's own outcomes can be turned into training labels afterwards.
@@ -31,7 +32,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from shifting_hulls.agent import AgentResult, AgentSetup, run_agent_day, stub_agent
+from shifting_hulls.agent import (
+    DEFAULT_TIMEOUT_SECONDS,
+    AgentResult,
+    AgentSetup,
+    run_agent_day,
+    stub_agent,
+)
 from shifting_hulls.agent_tools import day_view_from_store
 from shifting_hulls.baselines import RankedHull, pick_random
 from shifting_hulls.features import Features, StreamFeatureStore
@@ -69,6 +76,7 @@ class StreamSystem:
         retrain_day: int | None = None,
         liveness_days: int = DEFAULT_LIVENESS_DAYS,
         agent: AgentSetup | None = None,
+        agent_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, got {method!r}")
@@ -88,6 +96,7 @@ class StreamSystem:
         self.budget = budget
         self.clean_cooldown_days = clean_cooldown_days
         self.liveness_days = liveness_days
+        self.agent_timeout_seconds = agent_timeout_seconds
         self.scorer = scorer
         self.retrain_day = retrain_day
         self.store = StreamFeatureStore()
@@ -134,7 +143,12 @@ class StreamSystem:
         eligible = view.eligible
         self.eligible_by_day[day] = tuple(eligible)
         if self.agent is not None:
-            result = run_agent_day(view, self.agent.agent, self.agent.resolve)
+            result = run_agent_day(
+                view,
+                self.agent.agent,
+                self.agent.resolve,
+                timeout_seconds=self.agent_timeout_seconds,
+            )
             self.agent_results[day] = result
             decision = result.decision
         elif self.method == "random":

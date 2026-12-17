@@ -44,8 +44,13 @@ logger = logging.getLogger(__name__)
 #: A decision agent: works through the tools on ``session`` to plan ``budget`` hulls.
 Agent = Callable[[ClientSession, int], Awaitable[None]]
 
-#: The wall-clock seconds one agent day may take before it is stopped and falls back.
-DEFAULT_TIMEOUT_SECONDS = 300.0
+#: The wall-clock seconds one agent day may take before it is stopped and falls
+#: back. The LLM agent (``shifting_hulls.llm_agent``) makes up to 12 tool calls,
+#: and qwen3-8b took 25 to 55 s per model turn with reasoning on, so 12 turns
+#: of one call each fit in about 10 minutes; a 30-day run is then at most 5
+#: hours. One model request may take up to ``VLLM_TIMEOUT`` (120 s) on top of
+#: that inside the deadline, which bounds the day whatever happens.
+DEFAULT_TIMEOUT_SECONDS = 600.0
 
 
 class ToolCallError(RuntimeError):

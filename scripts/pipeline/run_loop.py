@@ -61,7 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_day  # noqa: E402
 
-from shifting_hulls.agent import AgentSetup  # noqa: E402
+from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, AgentSetup  # noqa: E402
 from shifting_hulls.baselines import pick_random  # noqa: E402
 from shifting_hulls.consumer import Consumer, RedisStreamSource  # noqa: E402
 from shifting_hulls.llm import LLMSettings  # noqa: E402
@@ -178,6 +178,7 @@ def agent_decider(
     scorer: RiskScorer,
     method: str = "stub_agent",
     setup: AgentSetup = run_day.STUB_AGENT,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> Decide:
     """An agent's plan for each day, through the MCP tools, from the database."""
     scorer.check_unseen(seed)
@@ -192,6 +193,7 @@ def agent_decider(
                 scorer,
                 method=method,
                 setup=setup,
+                timeout_seconds=timeout_seconds,
             )
         except ShortPlanError as error:
             logger.warning("%s", error)
@@ -260,11 +262,13 @@ def run_loop(
     scorer: RiskScorer | None = None,
     retrain_day: int | None = None,
     agent: AgentSetup | None = None,
+    agent_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> StreamRun:
     """Run the loop and return what it published; raise if storage is not empty.
 
     ``agent`` is the ``agent`` method's setup (``llm_agent_setup``); the
-    ``stub_agent`` method uses the stub.
+    ``stub_agent`` method uses the stub. An agent day that takes longer than
+    ``agent_timeout_seconds`` falls back to the scorer's top-K.
     """
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}, got {method!r}")
@@ -293,7 +297,13 @@ def run_loop(
             if method in AGENT_METHODS:
                 assert scorer is not None
                 decide = agent_decider(
-                    conn, config, seed, scorer, method, agent or run_day.STUB_AGENT
+                    conn,
+                    config,
+                    seed,
+                    scorer,
+                    method,
+                    agent or run_day.STUB_AGENT,
+                    agent_timeout_seconds,
                 )
             elif scorer is not None:
                 decide = scorer_decider(conn, config, seed, scorer, retrain_day)
@@ -333,6 +343,13 @@ def main() -> None:
         "--retrain-day", type=int, default=None, help="retrain the scorer on this day (drift)"
     )
     parser.add_argument(
+        "--agent-timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help=f"seconds an agent day may take before it falls back "
+        f"(default {DEFAULT_TIMEOUT_SECONDS:g})",
+    )
+    parser.add_argument(
         "--redis-url", default=os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
     )
     parser.add_argument(
@@ -366,6 +383,7 @@ def main() -> None:
             scorer=RiskScorer.load(args.model) if args.method in SCORED_METHODS else None,
             retrain_day=args.retrain_day,
             agent=agent,
+            agent_timeout_seconds=args.agent_timeout,
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc
