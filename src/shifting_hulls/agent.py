@@ -1,0 +1,117 @@
+"""Run a decision agent for one day, as an MCP client of the tool server.
+
+An agent is an async callable ``agent(session, budget)`` that works only
+through the tools of ``shifting_hulls.mcp_server`` on an MCP
+``ClientSession``. :func:`run_agent_day` builds the day's server, connects the
+agent to it in memory, runs it, and returns an :class:`AgentResult`. If the
+agent submitted no valid plan (it submitted nothing, raised, or submitted an
+invalid plan), the decision is the plan validator's fallback, the scorer's
+eligible top-K, and ``error`` says why (plan Section 3.3: a plan is always
+delivered). A valid submission stands even if the agent fails afterwards;
+``error`` still reports the failure.
+
+:func:`stub_agent` is the plan's Week 4 stub: it reads the shortlist and
+submits the scorer's top K eligible hulls, on exactly the path the real
+agent's plan takes. Its plans therefore equal the scorer's.
+
+**What this module may know.** Only what the tools return.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from typing import Any
+
+from mcp import ClientSession
+from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.types import TextContent
+
+from shifting_hulls.agent_tools import DEFAULT_SHORTLIST, DayView, ToolCall
+from shifting_hulls.mcp_server import DaySession, Resolve, build_server
+from shifting_hulls.plan_validator import PlanDecision
+from shifting_hulls.resolver import track_match
+
+logger = logging.getLogger(__name__)
+
+#: A decision agent: works through the tools on ``session`` to plan ``budget`` hulls.
+Agent = Callable[[ClientSession, int], Awaitable[None]]
+
+
+class ToolCallError(RuntimeError):
+    """A tool call came back as an error result."""
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    """One day of an agent: the executed decision, its reasons, the tool log, any error."""
+
+    decision: PlanDecision
+    #: The agent's reason for each hull of an accepted plan, by IMO; empty on a fallback.
+    reasons: dict[str, str]
+    tool_calls: tuple[ToolCall, ...]
+    error: str | None = None
+
+
+async def call_tool(
+    session: ClientSession, tool: str, arguments: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Call ``tool`` and return its JSON result; raise :class:`ToolCallError` on an error."""
+    result = await session.call_tool(tool, arguments or {})
+    text = "".join(block.text for block in result.content if isinstance(block, TextContent))
+    if result.isError:
+        raise ToolCallError(f"{tool}: {text}")
+    if result.structuredContent is not None:
+        return result.structuredContent
+    parsed: dict[str, Any] = json.loads(text)
+    return parsed
+
+
+async def _drive(session: DaySession, agent: Agent, budget: int) -> str | None:
+    """Run ``agent`` against ``session``'s server; return why it failed, or ``None``."""
+    async with create_connected_server_and_client_session(session.server) as client:
+        try:
+            await agent(client, budget)
+        except Exception as exc:
+            logger.exception("day %d: the agent failed", session.view.day)
+            return f"the agent failed: {type(exc).__name__}: {exc}"
+    return None
+
+
+def run_agent_day(view: DayView, agent: Agent, resolve: Resolve = track_match) -> AgentResult:
+    """Let ``agent`` plan ``view``'s day through the MCP tools; always returns a decision."""
+    session = build_server(view, resolve)
+    error = asyncio.run(_drive(session, agent, view.budget))
+    decision = session.decision
+    if decision is None:
+        error = error or "the agent did not submit a plan"
+        decision = replace(view.decide(()), reasons=(error,))
+    elif decision.fell_back:
+        error = error or "the submitted plan was invalid: " + "; ".join(decision.reasons)
+    if error is not None:
+        logger.warning("day %d: %s; the executed plan is %s", view.day, error, decision.hulls)
+    return AgentResult(
+        decision=decision,
+        reasons=dict(session.reasons),
+        tool_calls=tuple(session.calls),
+        error=error,
+    )
+
+
+async def stub_agent(session: ClientSession, budget: int) -> None:
+    """Submit the scorer's top ``budget`` eligible hulls, each with its score as the reason."""
+    m = DEFAULT_SHORTLIST
+    while True:
+        shortlist = await call_tool(session, "get_shortlist", {"m": m})
+        eligible = [hull for hull in shortlist["hulls"] if hull["eligible"]]
+        if len(eligible) >= budget or len(shortlist["hulls"]) >= shortlist["hulls_known"]:
+            break
+        m *= 2
+    items = [
+        {"imo": hull["imo"], "reason": f"risk score {hull['score']:.4f} (rank {hull['rank']})"}
+        for hull in eligible[:budget]
+    ]
+    await call_tool(session, "submit_inspection_plan", {"items": items})

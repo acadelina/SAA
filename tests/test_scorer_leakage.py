@@ -5,10 +5,11 @@ The training path is: published records -> feature service -> labelled rows
 Three checks, each of which fails if ``is_shadow`` or anything derived from
 it can get in by a route other than the published streams:
 
-* **Static.** The modules of the path, and every project module they import,
-  import no simulator module but the public config, and never name the
-  hidden truth (``is_shadow``, ``day_counts``, ``shadow_imos``...). Every SQL
-  statement they hold reads the ``clean_*`` tables only.
+* **Static.** The modules of the path and the agent's modules (tools, MCP
+  server, client, resolver), and every project module they import, import no
+  simulator module but the public config, and never name the hidden truth
+  (``is_shadow``, ``day_counts``, ``shadow_imos``...). Every SQL statement
+  the path holds reads the ``clean_*`` tables only.
 * **Poisoned run.** After a run, reading ``Hull.is_shadow`` or the world's
   hidden counts raises; the features and the model are then rebuilt from
   the recorded stream with the true label written into every payload, and
@@ -52,6 +53,13 @@ PATH_MODULES = (
     "shifting_hulls.features",
     "shifting_hulls.scorer",
     "shifting_hulls.stream_system",
+)
+#: The agent's modules (issue #22): what the agent can reach through its tools.
+AGENT_MODULES = (
+    "shifting_hulls.agent_tools",
+    "shifting_hulls.mcp_server",
+    "shifting_hulls.agent",
+    "shifting_hulls.resolver",
 )
 #: The only simulator module the path may import: seed lists and public rules.
 ALLOWED_SIMULATOR_MODULES = {"shifting_hulls.simulator_config"}
@@ -111,13 +119,14 @@ def _reachable(modules: tuple[str, ...]) -> set[str]:
 
 
 def test_the_path_imports_no_simulator_module_even_indirectly() -> None:
-    reachable = _reachable(PATH_MODULES)
+    reachable = _reachable(PATH_MODULES + AGENT_MODULES)
+    assert set(AGENT_MODULES) <= reachable
     simulator = {m for m in reachable if m.split(".")[-1].startswith("simulator")}
     assert simulator <= ALLOWED_SIMULATOR_MODULES, simulator - ALLOWED_SIMULATOR_MODULES
 
 
 def test_the_path_never_names_the_hidden_truth() -> None:
-    for module in PATH_MODULES:
+    for module in PATH_MODULES + AGENT_MODULES:
         tree = ast.parse(_source(module).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names: list[str] = []
