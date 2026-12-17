@@ -33,9 +33,11 @@ for the agent's tools and for sensitivity runs but are left out of
 :data:`MODEL_FEATURES`, because free text and the timing link between the two
 streams are the information the agent may use and the scorer may not
 (``simulation_rules.md`` Section 4.1): the text hints (:data:`TEXT_FEATURES`)
-and the event recency (:data:`RECENCY_FEATURES`). A coupled event follows an
-identity change within a day, and a newcomer's entry is one, so "an event
-in the last days" partly measures that link (E10, ``docs/decisions.md`` D27).
+and every compliance feature (:data:`COMPLIANCE_FEATURES`). A coupled event
+follows an identity change within a day, and a newcomer's entry is one, so
+recent events and even a young hull's all-time event count partly measure
+that link (E10 to E12, ``docs/decisions.md`` D27). The scorer therefore uses
+AIS features only.
 
 **What this module may know.** Only published records. It reads no simulator
 module and none of the hidden truth; ``tests/test_scorer_leakage.py`` checks
@@ -101,13 +103,20 @@ FEATURE_NAMES: tuple[str, ...] = (
 #: Text hints: computed, but not used by the scorer (Section 4.1 of the spec).
 TEXT_FEATURES: tuple[str, ...] = ("has_remark", "remark_names_own_mmsi")
 
-#: Event recency: computed, but not used by the scorer, since it partly reads
-#: the coupling channel (Section 4.1 of the spec).
-RECENCY_FEATURES: tuple[str, ...] = ("events_30d", "days_since_last_event")
+#: Compliance counts and recency: computed, but not used by the scorer, since
+#: together with a hull's age they partly read the coupling channel (Section
+#: 4.1 of the spec).
+COMPLIANCE_FEATURES: tuple[str, ...] = (
+    "listings",
+    "detentions",
+    "registry_changes",
+    "events_30d",
+    "days_since_last_event",
+)
 
-#: The features the risk scorer is trained on.
+#: The features the risk scorer is trained on: AIS only.
 MODEL_FEATURES: tuple[str, ...] = tuple(
-    f for f in FEATURE_NAMES if f not in TEXT_FEATURES + RECENCY_FEATURES
+    f for f in FEATURE_NAMES if f not in TEXT_FEATURES + COMPLIANCE_FEATURES
 )
 
 

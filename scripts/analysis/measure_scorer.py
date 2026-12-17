@@ -24,10 +24,10 @@ features from them and plans through the plan validator, as
    (distinct MMSIs) is scored on the same populations.
 3. **Variants**, same protocol: the retraining branch (retrained on day
    ``--split-day`` on its own outcomes), the scorer without the ship type
-   (an ablation), the scorer with the text hints and event recency the spec
-   reserves for the agent (``features.TEXT_FEATURES`` and
-   ``RECENCY_FEATURES``, a sensitivity row, not a method), and listing events
-   as extra positive labels (AUC only).
+   (an ablation), the scorer with the text hints and compliance features the
+   spec reserves for the agent (``features.TEXT_FEATURES`` and
+   ``COMPLIANCE_FEATURES``, a sensitivity row, not a method), and listing
+   events as extra positive labels (AUC only).
 4. **The frozen scorer** for the evaluation seeds is trained on every
    development seed's labels and, with ``--save``, written to disk.
 5. **Latency**: on seed 1001 at the configured AIS rate (20 messages per

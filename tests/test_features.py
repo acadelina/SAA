@@ -8,10 +8,10 @@ from datetime import timedelta
 
 from shifting_hulls import simulator_compliance
 from shifting_hulls.features import (
+    COMPLIANCE_FEATURES,
     DAY_ZERO,
     FEATURE_NAMES,
     MODEL_FEATURES,
-    RECENCY_FEATURES,
     REMARK_PREFIX,
     TEXT_FEATURES,
     StreamFeatureStore,
@@ -51,7 +51,7 @@ def _event(imo: str | None, mmsi: str | None, hours: float, kind: str, note: str
 def test_constants_match_the_simulator_without_importing_it_in_the_service() -> None:
     assert DAY_ZERO == EPOCH
     assert REMARK_PREFIX == simulator_compliance.REMARK_PREFIX
-    reserved = set(TEXT_FEATURES) | set(RECENCY_FEATURES)
+    reserved = set(TEXT_FEATURES) | set(COMPLIANCE_FEATURES)
     assert set(MODEL_FEATURES) | reserved == set(FEATURE_NAMES)
     assert not set(MODEL_FEATURES) & reserved
 
