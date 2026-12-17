@@ -3,7 +3,7 @@
 The training path is: published records -> feature service -> labelled rows
 (the system's own outcomes joined with its features) -> ``train_scorer``.
 Three checks, each of which fails if ``is_shadow`` or anything derived from
-it can get in:
+it can get in by a route other than the published streams:
 
 * **Static.** The modules of the path, and every project module they import,
   import no simulator module but the public config, and never name the
@@ -15,6 +15,14 @@ it can get in:
   come out identical, bit for bit.
 * **Database.** ``tests/test_integration.py`` trains under a PostgreSQL role
   that can read the ``clean_*`` tables and nothing else.
+
+What these cannot catch: label information the simulator itself puts into
+the published streams. The poisoned run only shows that nothing outside the
+records is read; a feature that picks up a channel inside them (the coupling
+timing of spec 4.2, say) passes it. That is guarded by the last test here,
+which requires the scorer's features to be identical at s = 0 and s = 1 on
+the same seed, and measured by E10 to E12 (the scorer's P at s = 0.5 minus
+s = 0 per seed, ``scripts/analysis/measure_scorer.py``).
 """
 
 from __future__ import annotations
@@ -25,6 +33,7 @@ import json
 import logging
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,7 +41,7 @@ import pytest
 from shifting_hulls import features as features_module
 from shifting_hulls import scorer as scorer_module
 from shifting_hulls import simulator_fleet, simulator_world
-from shifting_hulls.features import FEATURE_NAMES, StreamFeatureStore
+from shifting_hulls.features import FEATURE_NAMES, MODEL_FEATURES, StreamFeatureStore, vector
 from shifting_hulls.scorer import TrainingSplit, labelled_rows, train_scorer
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_loop import RecordingPublisher, run_streams
@@ -203,3 +212,27 @@ def test_features_and_model_ignore_the_truth_written_into_the_records(
                 rebuilt[str(day)][imo], sort_keys=True
             )
     assert set(FEATURE_NAMES) == set(next(iter(rebuilt["0"].values())))
+
+def _decided_features(config: SimulatorConfig) -> dict[int, dict[str, dict[str, float]]]:
+    system = StreamSystem("churn_rule", 1001, config.inspection_budget, config.clean_cooldown_days)
+    run_streams(1001, config, DAYS, system, system.decide)
+    return system.features_by_day
+
+
+def test_the_scorers_features_do_not_move_with_the_signal_strength() -> None:
+    """The scorer sees the same features at s = 0 and s = 1, so it cannot read either channel.
+
+    The churn rule's plans do not depend on the compliance stream, so both
+    runs inspect the same hulls and see the same AIS.
+    """
+    off = _decided_features(replace(SMALL, text_signal=0.0, coupling_signal=0.0))
+    on = _decided_features(replace(SMALL, text_signal=1.0, coupling_signal=1.0))
+    assert off.keys() == on.keys()
+    reserved_moved = False
+    for day in off:
+        assert off[day].keys() == on[day].keys()
+        for imo, values in off[day].items():
+            assert vector(values, MODEL_FEATURES) == vector(on[day][imo], MODEL_FEATURES)
+            reserved_moved |= json.dumps(values) != json.dumps(on[day][imo])
+    # The agent's features do see the strength, so the comparison is not blind.
+    assert reserved_moved
