@@ -87,8 +87,10 @@ CREATE TABLE IF NOT EXISTS plans (
 -- in its place (docs/specs/simulation_rules.md 1.3), or 'short' for a fallback
 -- that could not be filled to K and was not executed. detail holds a rejected
 -- plan's items and the validator's reasons, or the plan id a fallback
--- replaces, and for an agent method the agent's error ('agent_error'), if
--- any. Added with ALTER so an existing database picks them up too.
+-- replaces. An agent method's plan, accepted or rejected, also records the
+-- agent's error ('agent_error'), if any, and for the LLM agent the model and
+-- prompt versions that made it. Added with ALTER so an existing database
+-- picks them up too.
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'accepted';
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS detail JSONB;
 -- Dropped and re-added so a rerun of this file, or a later change to the

@@ -138,10 +138,10 @@ The decision agent reads and acts only through an MCP tool server (`shifting_hul
 
 | Tool | Returns |
 |---|---|
-| `get_shortlist(m=60)` | The top-m hulls by risk score (m from 1 to N), each with its score, whether it is eligible today (or why not) and all its features, the agent-only text and compliance ones included |
+| `get_shortlist(m=60, eligible_only=false)` | The top-m hulls by risk score (m from 1 to N), each with its rank, score, whether it is eligible today (or why not) and all its features, the agent-only text and compliance ones included; with `eligible_only`, only the hulls that may be inspected today (after a few days the top of the ranking is mostly caught hulls) |
 | `get_timeline(imo)` | Every AIS identity linked to the hull (one record per MMSI and reported IMO: names, flags, tanker or not, first and last fix) and its silent days in the last 14 |
 | `get_events(imo)` | The compliance events linked to the hull: type, event time, publish time, note |
-| `resolve_identity(records)` | Whether two or more identity records are one hull, with a confidence and a reason (for now the plain track-matching baseline, `shifting_hulls.resolver.track_match`) |
+| `resolve_identity(records)` | Whether two or more identity records are one hull, with a confidence and a reason: the LLM resolver for `--method agent`, the plain track-matching baseline (`shifting_hulls.resolver.track_match`) otherwise |
 | `submit_inspection_plan(items)` | The only write: exactly K `{imo, reason}` items, checked by the plan validator; an invalid plan is replaced by the scorer's top-K. One submission a day |
 
 Names, flags and notes come back as data fields, and the tool descriptions say they are data, not instructions. The server logs every call it receives (arguments as sent, JSON output, error, latency). `shifting_hulls.agent.run_agent_day` connects an agent to the server in memory, stops it after a wall-clock deadline (`timeout_seconds`, 300 s by default) and always returns a decision: with no valid submission (none, an exception, a timeout, or an invalid plan) it is the validator's fallback, which can be short of K, and the result says why. The stub agent (`stub_agent`) reads the shortlist and submits the scorer's top K eligible hulls on that same path, so its plans equal the scorer's:
@@ -155,6 +155,24 @@ set -a; . ./.env; set +a
 .venv/bin/python -m shifting_hulls.mcp_server --day 3 --model models/scorer-dev.txt
 ```
 A plan submitted there is validated and logged, not stored. `StreamSystem("stub_agent", ..., scorer=...)` does the same in process.
+
+### LLM agent and resolver
+
+`--method agent` plans each day with the shared LLM, on the same MCP tools and the same validator path as the stub (`shifting_hulls.llm_agent`). The agent gets the tools in OpenAI tool format and the system prompt of `shifting_hulls.prompts` (`agent-v1`): read the eligible shortlist, look closer at a few hulls with the timeline, events and resolver tools, then submit exactly K hulls with a reason each. Every name, flag, note and remark is untrusted data; tool results reach the model only as tool messages, and K and eligibility are enforced on the server. Its `resolve_identity` tool asks the LLM resolver (`shifting_hulls.resolver.llm_resolve`, prompt `resolver-v1`), which sees each record's names, flags, ship type and fixes plus the hand-over checks computed in code (overlap in time, a move over 30 knots) and answers `same_hull`, a confidence and a reason; a reply that does not parse comes back as an error, `same_hull` false and confidence 0, never as a made-up verdict. The model id and both prompt versions are stored with each day's plan in `plans.detail`.
+```sh
+set -a; . ./.env; set +a
+.venv/bin/python -I scripts/pipeline/run_loop.py --seed 2001 --method agent --model models/scorer-dev.txt
+.venv/bin/python -I scripts/pipeline/run_day.py --day 3 --method agent --model models/scorer-dev.txt
+```
+Settings come from the environment: `VLLM_BASE_URL`, `VLLM_MODEL`, `VLLM_API_KEY`, `VLLM_REASONING_EFFORT` (leave it unset for `qwen/qwen3-8b`, which needs its reasoning to choose tools on its own), `VLLM_MAX_TOKENS` (default 8192 per reply), `VLLM_TIMEOUT` (default 120 s per request, no retry) and `VLLM_TEMPERATURE` (default 0.6; at 0, qwen3-8b sometimes reasoned in circles until its token budget ran out). Load the model with a 32k context: in LM Studio, `lms load qwen/qwen3-8b -c 32768`. At LM Studio's default of 8k, the first request after the shortlist is already too long. Each model turn is logged at INFO with its latency, token counts and tool calls.
+
+A plan is always delivered. When the model server cannot be reached, fails or times out, when the agent has made 12 tool calls without a submission, when the model twice answers without calling a tool (it is reminded once), or when a reply is cut off by the token budget, the day executes the scorer's eligible top-K: stored as `rejected` (with the cause in `detail`) plus `fallback`, as for an invalid plan. Arguments that are not JSON, and tool errors such as an unknown hull, go back to the model so it can correct itself.
+
+Measure the LLM resolver against the track-matching baseline (E13, about 10 minutes for the default 30 pairs on `qwen/qwen3-8b` with a GPU; `--no-llm` scores the baseline only, in seconds):
+```sh
+.venv/bin/python -I scripts/analysis/measure_resolver.py
+```
+It builds identity records from one simulated day's published AIS (one per IMO and MMSI, IMO removed), pairs two identities of one hull against two different hulls (half of them with the same ship type) and prints precision, recall, F1 and a calibration table with the expected calibration error. In this simulator a hull keeps its name and flag when it changes MMSI, so names decide most pairs.
 
 ### Local LLM (vLLM)
 
@@ -179,7 +197,7 @@ The resolver and the decision agent share one LLM, served by vLLM (Section 4 of 
 *Option A: LM Studio (recommended — no Python build issues, closer-to-real-size models).* Install LM Studio yourself from lmstudio.ai, download a model through its model browser, and start its local server (Developer / Local Server tab). LM Studio is not vLLM, but it serves the same OpenAI-compatible API, so it works as a free stand-in: set `VLLM_BASE_URL`/`VLLM_MODEL` in `.env` to its address and the model id shown in its picker — `.env.example`'s defaults (LM Studio's default port `1234`, `qwen2.5-3b-instruct`) already match one such setup. Reported on an i5-8350U laptop with no GPU: ~3-4 tok/s, 11-25s to load a model (see [docs/evidence_log.md](docs/evidence_log.md)). Separately, on a laptop with an RTX 5070 Ti (12 GB), `check_vllm.py` passes against LM Studio serving `qwen/qwen3-8b`, with reasoning on or off, in about 3 s with reasoning on; those GPU timings say nothing about the CPU-only laptop.
 
 Two things worth knowing from that measurement:
-- **"Thinking" models reason by default.** A Qwen3.5-4B test spent 187 of 200 generated tokens on reasoning before answering — 56 seconds for one sentence. Set `VLLM_REASONING_EFFORT=none` in `.env` (passed through as the OpenAI `reasoning_effort` field; `check_vllm.py` and future client code should do the same) or toggle thinking off in LM Studio's chat UI. Non-thinking models like Qwen2.5-3B are unaffected either way.
+- **"Thinking" models reason by default.** A Qwen3.5-4B test spent 187 of 200 generated tokens on reasoning before answering — 56 seconds for one sentence. Set `VLLM_REASONING_EFFORT=none` in `.env` (passed through as the OpenAI `reasoning_effort` field by `check_vllm.py` and by the agent and resolver) or toggle thinking off in LM Studio's chat UI. Non-thinking models like Qwen2.5-3B are unaffected either way.
 - **Qwen2.5-3B vs Qwen3.5-4B trade-off:** 3B is snappier for plain chat/rewrites since it never reasons; 4B is better on quality, tool use and long context once `reasoning_effort=none` is set. Qwen3.5-2B Q4_K_M (~1.6 GB) is a smaller, faster option if 3-4 tok/s is too slow for iterating.
 
 *Option B: `scripts/llm/serve_local.py`, a tiny script-only server.* No GUI app, pure `pip install`, but hit real friction building the larger llama.cpp-based stack on Windows (260-character path limit), so it falls back to a very small `transformers` model (`Qwen/Qwen2.5-0.5B-Instruct`, ~1 GB download) — noticeably weaker than LM Studio's options, mainly useful where a GUI app isn't an option (e.g. a CI runner). It listens on port `1235`, next to LM Studio's `1234`, so both can run at once; `LOCAL_LLM_MODEL` and `LOCAL_LLM_PORT` override the model and port. The model loads when the server starts, not on import. Its CPU speed has not been measured; the ~3-4 tok/s above is for a 3-4B model, and this one is about six times smaller, so expect it to be faster and much less capable. Larger models through this script are slow on a CPU: `transformers` runs unquantized weights, so the 3B model would be a ~6 GB download and likely slower than the same model quantized in LM Studio.
