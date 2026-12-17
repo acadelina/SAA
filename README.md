@@ -132,6 +132,30 @@ python -I scripts/analysis/fit_ais_noise_model.py data/danish_ais/noise-<date>.j
 ```
 One day is ~550-600 MB zipped, ~3 GB unzipped, and takes several minutes to process (one single pass over 16-17 million rows). The text summary goes to stdout; `--json` (optional) also writes every number plus the sorted gap lengths, jump distances and one record per hull-day. `fit_ais_noise_model.py` reads that JSON in about a second and prints the simulator's AIS noise parameters (gap count and lengths, displaced-position rate and distances, `ais_off_prob`) ready to paste into `config/simulator.yaml`, followed by checks against the measurement; decisions D24 to D26 explain the model. The fit needs JSON written by the current measurement script, which records displaced positions and jump distances: JSON from an earlier version (before issue #14) lacks those fields and is refused with a message naming them, so re-run the measurement first.
 
+### Agent tools (MCP) and the stub agent
+
+The decision agent reads and acts only through an MCP tool server (`shifting_hulls.mcp_server`, official MCP Python SDK), built for one day from that day's view of the data (`shifting_hulls.agent_tools.DayView`: features, the risk scorer's ranking, eligibility, identity links, AIS and compliance aggregates, all from data published before the day). The five tools of plan Section 3.2:
+
+| Tool | Returns |
+|---|---|
+| `get_shortlist(m=60)` | The top-m hulls by risk score (m from 1 to N), each with its score, whether it is eligible today (or why not) and all its features, the agent-only text and compliance ones included |
+| `get_timeline(imo)` | Every AIS identity linked to the hull (one record per MMSI and reported IMO: names, flags, tanker or not, first and last fix) and its silent days in the last 14 |
+| `get_events(imo)` | The compliance events linked to the hull: type, event time, publish time, note |
+| `resolve_identity(records)` | Whether two or more identity records are one hull, with a confidence and a reason (for now the plain track-matching baseline, `shifting_hulls.resolver.track_match`) |
+| `submit_inspection_plan(items)` | The only write: exactly K `{imo, reason}` items, checked by the plan validator; an invalid plan is replaced by the scorer's top-K. One submission a day |
+
+Names, flags and notes come back as data fields, and the tool descriptions say they are data, not instructions. The server logs every call it receives (arguments as sent, error, latency). `shifting_hulls.agent.run_agent_day` connects an agent to the server in memory and always returns a plan: with no valid submission (none, an exception, or an invalid plan) it is the validator's fallback and the result says why. The stub agent (`stub_agent`) reads the shortlist and submits the scorer's top K eligible hulls on that same path, so its plans equal the scorer's:
+```sh
+.venv/bin/python -I scripts/pipeline/run_loop.py --seed 2001 --method stub_agent --model models/scorer-dev.txt
+.venv/bin/python -I scripts/pipeline/run_day.py --day 3 --method stub_agent --model models/scorer-dev.txt
+```
+Each item's reason goes to `plan_items.reason`, and every tool call to the `agent_tool_calls` table. To inspect the tools by hand, or connect another MCP client, serve one day from PostgreSQL over stdio (logs go to stderr):
+```sh
+set -a; . ./.env; set +a
+.venv/bin/python -m shifting_hulls.mcp_server --day 3 --model models/scorer-dev.txt
+```
+A plan submitted there is validated and logged, not stored. `StreamSystem("stub_agent", ..., scorer=...)` does the same in process.
+
 ### Local LLM (vLLM)
 
 The resolver and the decision agent share one LLM, served by vLLM (Section 4 of the plan). The plan assumes a local GPU (its risk table falls back to the 8B model if that GPU is too slow for 14B). One team laptop has a 12 GB GPU (RTX 5070 Ti) that runs `qwen/qwen3-8b` through LM Studio; whether it can serve a 14B candidate under vLLM has not been tested. Where no suitable GPU is available, vLLM runs on a rented GPU pod; the CPU-only figures further down come from a different laptop with no GPU. The steps below assume a pod; the same container image and env vars apply if you run it on a local GPU instead.

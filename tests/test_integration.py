@@ -29,7 +29,7 @@ import redis
 
 from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.consumer import RedisStreamSource, process_message, run_consumer
-from shifting_hulls.features import StreamFeatureStore, load_features
+from shifting_hulls.features import StreamFeatureStore, load_events, load_features, load_groups
 from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
 from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
@@ -265,7 +265,7 @@ def db(services: Services) -> Iterator[psycopg.Connection]:
     connection = psycopg.connect(services.postgres_dsn, autocommit=True)
     connection.execute(
         "TRUNCATE raw_messages, clean_ais, clean_compliance, "
-        "clean_results, quarantine, plan_items, plans"
+        "clean_results, quarantine, plan_items, plans, agent_tool_calls"
     )
     try:
         yield connection
@@ -834,7 +834,8 @@ def test_the_loop_carries_all_three_streams_to_the_database(
     request: pytest.FixtureRequest,
 ) -> None:
     """Acceptance: simulator to consumer to database, row counts per stream."""
-    scorer = request.getfixturevalue("loop_scorer") if method == "scorer" else None
+    scored = method in run_loop.SCORED_METHODS
+    scorer = request.getfixturevalue("loop_scorer") if scored else None
     run = run_loop.run_loop(
         1001,
         LOOP_CONFIG,
@@ -998,6 +999,9 @@ def test_sql_and_in_process_features_plans_and_labels_agree(
     store = _store_from_redis(redis_client)
     for day in range(days + 1):
         assert _same(load_features(db, day), store.features(day)), day
+        # And the aggregates the agent's tools read: fixes, last seen, event times.
+        assert set(load_groups(db, day)) == set(store.groups(day)), day
+        assert set(load_events(db, day)) == set(store.events(day)), day
 
     # The in-process system makes the same plans from the same records.
     system = StreamSystem(
@@ -1060,6 +1064,59 @@ def test_the_scorer_loop_can_retrain_from_the_database(
     assert not run.skipped_days
     reasons = db.execute("SELECT DISTINCT reason LIKE '%%risk score' FROM plan_items").fetchall()
     assert reasons == [(True,)]
+
+
+def test_the_stub_agent_loop_plans_like_the_scorer_and_logs_its_tool_calls(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+    loop_scorer: RiskScorer,
+) -> None:
+    """Acceptance for issue #22: the stub agent plans through the MCP tools from PostgreSQL."""
+    run = run_loop.run_loop(
+        1001,
+        LOOP_CONFIG,
+        LOOP_DAYS,
+        "stub_agent",
+        services.redis_url,
+        services.postgres_dsn,
+        scorer=loop_scorer,
+    )
+    assert not run.skipped_days
+
+    # The same plans as the scorer makes in process from the same records.
+    system = StreamSystem(
+        "scorer",
+        1001,
+        LOOP_CONFIG.inspection_budget,
+        LOOP_CONFIG.clean_cooldown_days,
+        scorer=loop_scorer,
+    )
+    scored = run_streams(1001, LOOP_CONFIG, LOOP_DAYS, system, system.decide)
+    assert sorted((r.day, r.imo) for r in run.results) == sorted(
+        (r.day, r.imo) for r in scored.results
+    )
+
+    # Every executed item carries the agent's reason.
+    items = db.execute(
+        "SELECT p.status, i.reason FROM plans p JOIN plan_items i USING (plan_id)"
+    ).fetchall()
+    assert len(items) == LOOP_DAYS * LOOP_CONFIG.inspection_budget
+    assert {status for status, _ in items} == {"accepted"}
+    assert all(reason.startswith("risk score ") for _, reason in items)
+
+    calls = db.execute(
+        "SELECT day, seq, tool, ok, error, plan_id, arguments, latency_ms "
+        "FROM agent_tool_calls ORDER BY day, seq"
+    ).fetchall()
+    assert [(c[0], c[1], c[2], c[3], c[4]) for c in calls] == [
+        (day, seq, tool, True, None)
+        for day in range(LOOP_DAYS)
+        for seq, tool in ((1, "get_shortlist"), (2, "submit_inspection_plan"))
+    ]
+    assert all(c[5] == f"p-{c[0]:04d}-stub_agent" and c[7] >= 0 for c in calls)
+    submitted = [c[6]["items"] for c in calls if c[2] == "submit_inspection_plan"]
+    assert all(len(items) == LOOP_CONFIG.inspection_budget for items in submitted)
 
 
 #: The latency check: one day of the default fleet at the configured AIS rate.

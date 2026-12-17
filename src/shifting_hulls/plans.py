@@ -4,18 +4,21 @@ A plan is a method name, a day and a budget, plus its ranked items. Every
 plan goes through the plan validator (``shifting_hulls.plan_validator``)
 first, and ``write_decision`` stores what it decided: the accepted plan, or
 the rejected plan together with the fallback that replaced it
-(``docs/specs/simulation_rules.md`` 1.3: both are logged). Submitting the
-plan back to the simulator is the daily cycle's job, not this module's.
+(``docs/specs/simulation_rules.md`` 1.3: both are logged). An agent's
+tool calls for the day go to ``agent_tool_calls`` (``write_tool_calls``).
+Submitting the plan back to the simulator is the daily cycle's job, not this
+module's.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import psycopg
 from psycopg.types.json import Jsonb
 
+from shifting_hulls.agent_tools import ToolCall
 from shifting_hulls.baselines import RankedHull
 from shifting_hulls.plan_validator import PlanDecision
 
@@ -101,6 +104,7 @@ def write_plan(
     detail: Mapping[str, Any] | None = None,
     plan_id: str | None = None,
     score_label: str = CHURN_SCORE_LABEL,
+    reasons: Mapping[str, str] | None = None,
 ) -> str:
     """Write the top ``budget`` hulls from ``ranked`` as a plan. Returns the plan id.
 
@@ -111,8 +115,9 @@ def write_plan(
     :class:`PlanConflict` and changes nothing: a stored plan may already have
     been executed, so it is never overwritten silently. ``status`` and
     ``detail`` record what the validator made of the plan (see
-    ``sql/001_init.sql``). Each item's reason is its score followed by
-    ``score_label``, which says what the score is.
+    ``sql/001_init.sql``). Each item's reason is its entry in ``reasons``
+    (an agent's), or else its score followed by ``score_label``, which says
+    what the score is.
     """
     plan_id = plan_id or plan_id_for(day, method)
     top = ranked[:budget]
@@ -142,7 +147,7 @@ def write_plan(
                     rank,
                     hull.imo,
                     hull.score,
-                    f"{hull.score:g} {score_label}",
+                    (reasons or {}).get(hull.imo) or f"{hull.score:g} {score_label}",
                 ),
             )
     return plan_id
@@ -157,6 +162,7 @@ def write_decision(
     budget: int,
     scores: Mapping[str, float],
     score_label: str = CHURN_SCORE_LABEL,
+    reasons: Mapping[str, str] | None = None,
 ) -> str:
     """Store a validator decision and return the id of the plan that is executed.
 
@@ -168,11 +174,14 @@ def write_decision(
     with status ``short`` instead and :class:`ShortPlanError` is raised: the
     simulator only inspects exactly K hulls, so there is no executed plan
     that day. ``scores`` gives each hull's score under the ranking the items
-    came from, and ``score_label`` says what that score is.
+    came from, and ``score_label`` says what that score is. ``reasons`` are an
+    agent's reasons by IMO, written for an accepted plan's items.
     """
     items = [RankedHull(imo=imo, score=scores.get(imo, 0.0)) for imo in decision.hulls]
     if not decision.fell_back:
-        return write_plan(conn, decision.day, method, budget, items, score_label=score_label)
+        return write_plan(
+            conn, decision.day, method, budget, items, score_label=score_label, reasons=reasons
+        )
 
     short = len(decision.hulls) < budget
     with conn.transaction():
@@ -199,3 +208,30 @@ def write_decision(
     if short:
         raise ShortPlanError(decision, budget, fallback_id)
     return fallback_id
+
+
+def write_tool_calls(
+    conn: psycopg.Connection, day: int, method: str, plan_id: str, calls: Iterable[ToolCall]
+) -> None:
+    """Store an agent's tool calls for ``day``; rerunning a stored day adds nothing."""
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO agent_tool_calls "
+            "(day, method, seq, plan_id, tool, arguments, ok, error, latency_ms) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (day, method, seq) DO NOTHING",
+            [
+                (
+                    day,
+                    method,
+                    call.seq,
+                    plan_id,
+                    call.tool,
+                    Jsonb(call.arguments),
+                    call.ok,
+                    call.error,
+                    call.latency_ms,
+                )
+                for call in calls
+            ],
+        )

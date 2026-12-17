@@ -104,6 +104,24 @@ CREATE TABLE IF NOT EXISTS plan_items (
     PRIMARY KEY (plan_id, imo)
 );
 
+-- Every tool call an agent method made on a day, in order, as the MCP tool
+-- server received it (shifting_hulls.mcp_server): the arguments as sent,
+-- whether it succeeded, the error if not, and the server-side latency.
+-- plan_id is the plan executed that day (or the short fallback).
+CREATE TABLE IF NOT EXISTS agent_tool_calls (
+    day INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    plan_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    arguments JSONB NOT NULL,
+    ok BOOLEAN NOT NULL,
+    error TEXT,
+    latency_ms DOUBLE PRECISION NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (day, method, seq)
+);
+
 CREATE INDEX IF NOT EXISTS raw_messages_received_at_idx ON raw_messages (received_at);
 CREATE INDEX IF NOT EXISTS clean_ais_mmsi_ts_idx ON clean_ais (mmsi, ts);
 CREATE INDEX IF NOT EXISTS clean_ais_imo_idx ON clean_ais (imo);
