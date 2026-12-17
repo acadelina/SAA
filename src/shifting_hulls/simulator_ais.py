@@ -14,8 +14,12 @@ What is modelled, all from plan Section 2.2 and
   converted to a per-day probability.
 * Messages drawn from a hull's secondary MMSI when it has one, so that
   identifier is visibly active at the same time as the primary one.
-* AIS-off gaps (a scheduled message is simply not sent).
-* Occasional impossible position jumps.
+* AIS gaps: silences drawn per hull-day in continuous time, with the
+  measured number and lengths (``simulator_noise``). A scheduled message
+  inside a gap is not sent, but the hull keeps moving.
+* A residual per-message loss at the measured no-position-fix rate.
+* Occasional displaced positions: one report placed a measured distance
+  away from the hull's true track.
 * Missing or placeholder values for ``draft``, ``nav_status`` and ``imo`` at
   the rates measured on Danish AIS. ``AisMessage`` requires ``nav_status``
   to be present, so a "missing" reading is represented by AIS code 15, "not
@@ -36,6 +40,13 @@ from shifting_hulls.simrng import derive_rng
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_fleet import Fleet, Hull
 from shifting_hulls.simulator_identities import random_mmsi
+from shifting_hulls.simulator_noise import (
+    check_quantile_knots,
+    displace,
+    draw_gap_windows,
+    in_gap,
+    sample_quantiles,
+)
 
 #: Day 0 start. Only elapsed simulated time matters; the calendar date is
 #: arbitrary and chosen to postdate the schema's minimum timestamp.
@@ -131,6 +142,35 @@ def make_message(
     }
 
 
+def _check_noise_config(config: SimulatorConfig) -> None:
+    check_quantile_knots(
+        "ais_gap_length_quantiles_minutes", config.ais_gap_length_quantiles_minutes
+    )
+    check_quantile_knots(
+        "position_jump_distance_quantiles_km", config.position_jump_distance_quantiles_km
+    )
+    if config.ais_gap_mean_per_hull_day < 0:
+        raise ValueError("ais_gap_mean_per_hull_day must not be negative")
+    if config.ais_gap_count_dispersion <= 0:
+        raise ValueError("ais_gap_count_dispersion must be positive")
+
+
+def draw_hull_day_gaps(
+    seed: int, day: int, hull: Hull, config: SimulatorConfig
+) -> list[tuple[float, float]]:
+    """The AIS gaps of ``hull`` on ``day``, as ``(start, end)`` seconds after the day starts.
+
+    Drawn from their own generator, so the gaps neither shift nor are
+    shifted by the hull's other draws for the day.
+    """
+    return draw_gap_windows(
+        derive_rng(seed, "ais-gaps", day, hull.imo),
+        config.ais_gap_mean_per_hull_day,
+        config.ais_gap_count_dispersion,
+        config.ais_gap_length_quantiles_minutes,
+    )
+
+
 def generate_day(
     fleet: Fleet, day: int, config: SimulatorConfig | None = None
 ) -> list[dict[str, object]]:
@@ -143,6 +183,7 @@ def generate_day(
     sort the result.
     """
     config = config or SimulatorConfig()
+    _check_noise_config(config)
     used_mmsi = _collect_active_mmsis(fleet)
     day_start = EPOCH + timedelta(days=day)
 
@@ -150,6 +191,7 @@ def generate_day(
     for hull in fleet.hulls:
         rng = derive_rng(fleet.seed, day, hull.imo)
         _apply_churn(hull, rng, config, used_mmsi)
+        gaps = draw_hull_day_gaps(fleet.seed, day, hull, config)
 
         offsets = sorted(
             rng.uniform(0, _SECONDS_PER_DAY)
@@ -161,12 +203,15 @@ def generate_day(
             elapsed_hours = max((ts - previous).total_seconds() / 3600.0, 0.0)
             previous = ts
 
-            if rng.random() < config.ais_off_prob:
+            no_fix = rng.random() < config.ais_off_prob
+            # The hull sails on whether or not this slot is reported.
+            _step_position(hull, rng, elapsed_hours)
+            if no_fix or in_gap(offset, gaps):
                 continue
 
-            _step_position(hull, rng, elapsed_hours)
             if rng.random() < config.position_jump_prob:
-                lat, lon = rng.uniform(-90.0, 90.0), rng.uniform(-180.0, 180.0)
+                distance_km = sample_quantiles(rng, config.position_jump_distance_quantiles_km)
+                lat, lon = displace(hull.lat, hull.lon, distance_km, rng.uniform(0.0, 360.0))
             else:
                 lat, lon = hull.lat, hull.lon
 

@@ -5,9 +5,8 @@
 # omitting --config entirely. Keep this file and that default in sync; it
 # exists so a run's settings can be committed and diffed, not to carry a
 # different value than the code. See docs/specs/simulation_rules.md for
-# where each number comes from, and simulator_config.py's module docstring
-# for how ais_off_prob and the missing-field rates were recalibrated against
-# the real Danish AIS measurement in docs/evidence_log.md.
+# where each number comes from, and simulator_config.py for which values are
+# measured on real Danish AIS (docs/evidence_log.md) and which are assumed.
 
 n_hulls: 1000
 shadow_fraction: 0.05
@@ -15,9 +14,58 @@ shadow_fraction: 0.05
 shadow_tanker_rate: 0.97
 clean_tanker_rate: 0.15
 
+# AIS stream cadence (plan Section 2.2). Assumed, not measured: a coarse
+# count of usable fixes per hull-day, far below the real reporting rate
+# (docs/decisions.md D6).
 messages_per_hull_per_day: 20
+
+# AIS noise. Measured: every value below is fitted to one day of real
+# Danish AIS (26 Feb 2025, Class A/B vessel reports) by
+# scripts/analysis/fit_ais_noise_model.py, from the JSON written by
+# scripts/analysis/measure_danish_ais_noise.py, and logged in
+# docs/evidence_log.md. Shadow and clean hulls share them. The process is
+# described in src/shifting_hulls/simulator_noise.py.
+#
+# Gaps (silences over 15 minutes): negative binomial count per hull-day
+# with this mean and dispersion, and lengths as (probability, minutes)
+# quantile knots.
+ais_gap_mean_per_hull_day: 2.144
+ais_gap_count_dispersion: 0.218
+ais_gap_length_quantiles_minutes:
+  - [0.0, 15.02]
+  - [0.1, 16.98]
+  - [0.2, 18.08]
+  - [0.3, 21.02]
+  - [0.4, 24.02]
+  - [0.5, 29.68]
+  - [0.6, 36.1]
+  - [0.7, 48.35]
+  - [0.8, 71.98]
+  - [0.9, 135.6]
+  - [0.95, 241.9]
+  - [0.99, 550.3]
+  - [0.999, 1016.0]
+  - [1.0, 1207.0]
+# Residual per-message loss at the no-position-fix rate. Not the gap model.
 ais_off_prob: 0.0063
-position_jump_prob: 0.00123
+# Displaced positions: chance per report, and the distance as
+# (probability, km) quantile knots of the measured jumps over 1 km.
+position_jump_prob: 2.82e-05
+position_jump_distance_quantiles_km:
+  - [0.0, 1.001]
+  - [0.1, 1.639]
+  - [0.2, 2.776]
+  - [0.3, 6.729]
+  - [0.4, 12.52]
+  - [0.5, 26.9]
+  - [0.6, 63.42]
+  - [0.7, 194.6]
+  - [0.8, 583.0]
+  - [0.9, 1045.0]
+  - [0.95, 2753.0]
+  - [0.99, 6607.0]
+  - [0.999, 13120.0]
+  - [1.0, 13600.0]
 
 shadow_mmsi_churn_per_year: 0.65
 clean_mmsi_churn_per_year: 0.18
