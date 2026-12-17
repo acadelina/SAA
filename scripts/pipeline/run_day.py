@@ -173,7 +173,8 @@ def main() -> None:
         raise SystemExit("--method scorer needs --model (see scripts/analysis/measure_scorer.py)")
     config = load_config(args.config)
     budget = args.budget if args.budget is not None else config.inspection_budget
-    rank, method, label = churn_ranker, METHOD, CHURN_SCORE_LABEL
+    rank: Ranker = churn_ranker
+    method, label = METHOD, CHURN_SCORE_LABEL
     if args.method == SCORER_METHOD:
         rank = scorer_ranker(RiskScorer.load(args.model))
         method, label = SCORER_METHOD, SCORER_SCORE_LABEL
