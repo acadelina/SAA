@@ -400,10 +400,18 @@ Set or fit from data:
   hulls (pilot measurement).
 - Two active MMSIs for the same hull in 15 to 20% of hulls (pilot
   measurement).
-- Missing fields from one day of Danish AIS: draught 28%, navigational status
-  17%, cargo type 83%, IMO 42%.
-- AIS gap rates, gap lengths and position jump rates: measured on Danish AIS
-  in weeks 1 and 2.
+- Missing fields from one day of Danish AIS (26 Feb 2025, Class A/B vessel
+  reports): draught 20.5%, navigational status 8.8%, cargo type 83.5%, IMO
+  36.9%.
+- AIS gap rates, gap lengths and position jump rates: measured on the same
+  day of Danish AIS with `scripts/analysis/measure_danish_ais_noise.py`
+  (figures in `docs/evidence_log.md`). Gaps over 15 minutes occur in 0.070%
+  of consecutive-report transitions, with median length 29.7 minutes, 90th
+  percentile 135.6 and 99th percentile 550.3. Implied speeds over 60 knots
+  occur in 0.123% of transitions, mostly GPS scatter over one to five
+  seconds. The no-position-fix rate (0.63% of reports) sets `ais_off_prob`
+  and the jump rate sets `position_jump_prob`; the gap rate and gap lengths
+  do not set a parameter yet (issue #14).
 
 **Warm start (assumption).** Section 1.2 requires day-0 hulls and replacement
 hulls to carry an identity history drawn from the same distribution, but the

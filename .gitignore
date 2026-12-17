@@ -20,6 +20,8 @@ htmlcov/
 # Local data and downloads
 data/
 *.csv
+# Tiny hand-written fixture pinning the Danish AIS noise definitions.
+!tests/fixtures/danish_ais_sample.csv
 *.zip
 *.log
 *.parquet
