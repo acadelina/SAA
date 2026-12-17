@@ -218,7 +218,11 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
       linked to its current MMSI on its entry day (both windows);
     * a retired clean hull still looks live for ``liveness_days - 1`` days
       after it left, so with the default 3-day window for up to 2 days
-      (D12; the simulator then inspects it as ``clean``).
+      (D12; the simulator then inspects it as ``clean``);
+    * with the measured AIS gap model on, a live hull can send nothing for a
+      whole day, so under a one-day window it looks retired for that day. The
+      default 3-day window rides over such a day, so this lag only appears
+      with ``liveness_days == 1``.
     """
     config = SimulatorConfig(n_hulls=200, shadow_fraction=0.1, inspection_budget=10)
     world = SimulatedWorld(1002, config)
@@ -237,7 +241,7 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
 
     ingest(world.warm_start())
     rng = random.Random(2)
-    retired = unlinked = lagging_retirees = 0
+    retired = unlinked = lagging_retirees = silent_days = 0
     for day in range(15):
         ingest(world.start_day(day))
         known = {imo for _, imo in links}
@@ -250,9 +254,12 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
                 assert 0 < day - left < liveness_days, (imo, day, left)
                 lagging_retirees += 1
             else:
-                assert world.entry_day(imo) == day, (imo, day)
                 assert "sent no AIS" in str(ledger.blocked_reason(imo, day))
-                unlinked += 1
+                if world.entry_day(imo) == day:
+                    unlinked += 1
+                else:
+                    assert liveness_days == 1 and world.left_day(imo) is None, (imo, day)
+                    silent_days += 1
         eligible = sorted(i for i in known if ledger.is_eligible(i, day))
         ledger.record_results(world.inspect(day, rng.sample(eligible, 10), f"p-{day:04d}"))
         ingest(world.generate_ais(day))
@@ -262,6 +269,7 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
     assert unlinked < 0.05 * (config.n_hulls + retired)
     if liveness_days == 1:
         assert lagging_retirees == 0
+        assert silent_days < 0.05 * 15 * config.n_hulls
     else:
         assert lagging_retirees > 0
 

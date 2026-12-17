@@ -35,7 +35,10 @@ catches per day over the five development seeds and 30 days:
 
 Measured values are in ``docs/evidence_log.md``. Runs use a 1,000-hull fleet
 with K = 20 as configured, with 2 AIS messages per hull-day instead of 20 to
-keep them short (the probes read AIS only for presence and identities).
+keep them short (the probes read AIS only for presence and identities). The
+measured AIS gap model is switched off here: at 2 messages a day its silences
+hide the identity changes the timing probe is built to see, so it would test
+the cadence, not the compliance channels.
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ from shifting_hulls.simulator_loop import Plan, run_streams
 from shifting_hulls.simulator_world import IdentityChange
 
 DAYS = 30
-CONFIG = SimulatorConfig(messages_per_hull_per_day=2)
+CONFIG = SimulatorConfig(messages_per_hull_per_day=2, ais_gap_mean_per_hull_day=0.0)
 NO_SIGNAL = replace(CONFIG, text_signal=0.0, coupling_signal=0.0)
 
 #: One 30-day run's mean catches per day has an SD near 0.18 (E7); the mean
