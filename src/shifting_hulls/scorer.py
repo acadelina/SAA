@@ -338,8 +338,15 @@ def retrain_scorer(
     The run's own labels are its inspection outcomes of the days before
     ``day`` (selective labels), never
     the hidden truth. Raises :class:`SplitViolation` if a row is from another
-    run or from ``day`` or later.
+    run or from ``day`` or later, and ``ValueError`` if ``base`` has no
+    training rows (a model loaded without its ``.rows.json``), since the run's
+    own few hundred labels alone would make a different, weaker scorer.
     """
+    if not base.rows:
+        raise ValueError(
+            f"scorer {base.info.version} has no training rows to retrain from; "
+            "keep the .rows.json written next to the model file"
+        )
     own = _ordered(own_rows)
     for row in own:
         if row.seed != seed:

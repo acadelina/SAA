@@ -133,6 +133,16 @@ def test_retraining_uses_only_the_runs_own_earlier_labels() -> None:
         retrain_scorer(base, [replace(own[0], seed=1005)], 1004, SPLIT_DAY)
 
 
+def test_retraining_a_model_saved_without_its_rows_raises(tmp_path: Path) -> None:
+    base = train_scorer(train_rows(), TrainingSplit(frozenset({1001, 1002, 1003}), SPLIT_DAY))
+    base.save(tmp_path / "scorer.txt")
+    (tmp_path / "scorer.rows.json").unlink()
+    loaded = RiskScorer.load(tmp_path / "scorer.txt")
+    own = [replace(row, seed=1004) for row in labels(1004) if row.day < SPLIT_DAY]
+    with pytest.raises(ValueError, match="no training rows"):
+        retrain_scorer(loaded, own, 1004, SPLIT_DAY)
+
+
 def test_auc_counts_ties_as_half_and_needs_both_classes() -> None:
     assert auc([0.1, 0.4, 0.35, 0.8], [0, 0, 1, 1]) == 0.75
     assert auc([1, 1, 1], [0, 1, 0]) == 0.5
