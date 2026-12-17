@@ -2,7 +2,7 @@
 
 Short records of decisions that shaped the system, so that six weeks from now the reason is not lost and nobody reopens a settled question by accident. A decision is **accepted** when the code or the plan reflects it, **proposed** while it is under review, and **open** when we have not decided yet.
 
-Plan-level changes (timeline, scope, thresholds) are recorded in the plan's own change log, Section 8 of [the plan](../Milestone_2_Architecture_and_Plan.md). This file covers the technical decisions behind that.
+Plan-level changes (timeline, scope, thresholds) are recorded in the plan's own change log, Section 8 of [the plan](Milestone_2_Architecture_and_Plan.md). This file covers the technical decisions behind that.
 
 ---
 
@@ -13,7 +13,7 @@ The earlier rule required the lower 95% bound of the paired gain to reach +2. Wi
 The churn rule is a signal test, not a competitor: it becomes a reference row. The random picker stays as the floor. Accepted, in plan Section 6.
 
 **D3 · 17 Nov 2026 · A 7-day clean cooldown rather than 30 days.**
-The cooldown removes inspected clean hulls from the eligible set, which raises the shadow share among eligible hulls. At 30 days the random baseline moves from 1.12 to 1.43 catches per day, which is a large shift in the quantity being measured. Seven days keeps the effect small while still reflecting a real re-inspection block. Accepted, in [the simulator rules](../specs/simulation_rules.md).
+The cooldown removes inspected clean hulls from the eligible set, which raises the shadow share among eligible hulls. At 30 days the random baseline moves from 1.12 to 1.43 catches per day, which is a large shift in the quantity being measured. Seven days keeps the effect small while still reflecting a real re-inspection block. Accepted, in [the simulator rules](specs/simulation_rules.md).
 
 **D4 · 2 Dec 2026 · The pilot's 0.84 AUC is recorded as retrospective.**
 The churn figures were measured on data that includes churn which follows a listing, so they cannot support a claim about what the ranking would do ahead of time. The plan now carries the prospective number (0.56 to 0.62 within tankers) next to the pilot figure. Accepted, in plan Section 1 and the evidence log. Basis: E1.
@@ -35,6 +35,9 @@ A no-fix reading is a per-message event, the same shape as a scheduled slot prod
 
 **D10 · 6 Dec 2026 · CI runs the make targets the README gives a developer.**
 `make install`, `make lint`, `make test` and `make test-integration`, rather than a parallel set of CI-only commands. A green check then means the documented path works on a clean machine. **Proposed**, PR #17.
+
+**D11 · 8 Dec 2026 · One statement of the evaluation rule, including its critical value, with +2 labelled as a stretch target.**
+The plan stated the comparator and the target in different ways in different places: Section 1 and the Section 6 success criterion used the scorer and "lower bound above zero", while the Section 6 baselines table said "best baseline +2 or more". Every place now uses the success criterion's terms: the scorer is the primary comparator, the metric is P (catches per 20 inspections over 30 days) as a paired difference on 10 seeds, and the pass rule is the lower end of the two-sided 95% paired t-interval (a one-sided 97.5% bound) above zero at s = 1.00. +2 is called a **stretch target** everywhere and is never a pass condition. This changes no rule from D1 or D2, only how they are stated. On the critical value: the pass rule used to be called a one-sided 95% interval, but the paired-analysis formula (plan Section 6, simulator rules 6.2) and `scripts/analysis/check_simulator_design.py` use t(0.975, 9) = 2.262, which is the lower end of the two-sided 95% paired t-interval. A true one-sided 95% bound, t(0.95, 9) = 1.833, was considered and not adopted. Every computed figure uses 2.262 (the 0.026 and 0.30 pass rates, the 80% and 30% leak detection rates and the G(0) audit rule), and switching would change them: at a paired SD of 1.0, a +1 leak would be caught about 90% of the time instead of 80%, and a +0.5 leak about 43% instead of 30%. So the value stays and the label changes, also in E6 of the experiments registry. **Proposed**, in plan Sections 1, 4, 6 and 7 and the simulator rules Section 6.3, until the PR is merged. Basis: instructor's Milestone 2 feedback.
 
 ---
 
