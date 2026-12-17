@@ -35,10 +35,10 @@ and cannot be taken back, so the shorter visible history applies where
 history is still to be published: a shadow newcomer enters adapted with the adapted
 share of the shadow fleet it joins, publishes each prior identity with
 probability ``adapt_visible_history_multiplier``, and has the doubled gap
-probability from entry. At most ``adapt_max_fraction`` of the S shadow hulls
-are adapted at once; a caught adapted hull frees its place. The running
-system is never told who adapted; only ``DayCounts.adapted_hulls`` records
-it, for the evaluation.
+probability from entry. At most ``adapt_max_fraction`` of the day's active
+shadow fleet (S under the default replacement delay) are adapted at once; a
+caught adapted hull frees its place. The running system is never told who
+adapted; only ``DayCounts.adapted_hulls`` records it, for the evaluation.
 
 **Why clean hulls turn over too** (Section 1.2 as changed on 13 Dec 2026,
 proposed). If only shadow hulls entered mid-run, every newcomer would be a
@@ -481,15 +481,18 @@ class SimulatedWorld:
         self._retired_today = len(retirees)
         return len(retirees)
 
-    def _adaptation_room(self) -> int:
+    def _adaptation_room(self, active_shadow: int) -> int:
         """How many more hulls may adapt before the cap (Section 3.1).
 
-        The cap is ``adapt_max_fraction`` of S, the active shadow fleet that
-        replacement keeps constant (Section 1.2). Hulls in service that have
-        adapted count against it, including those whose change shows only
-        from a later day; a caught hull has left, so it frees its place.
+        The cap is ``adapt_max_fraction`` of ``active_shadow``, the day's
+        active shadow fleet: the shadow hulls in service at the start of the
+        day (``DayCounts.active_shadow_count``). That is S under the default
+        one-day replacement delay and fewer while replacements are pending
+        under a longer one (Section 1.2). Hulls in service that have adapted
+        count against the cap, including those whose change shows only from
+        a later day; a caught hull has left, so it frees its place.
         """
-        cap = math.floor(self.config.adapt_max_fraction * self.config.n_shadow)
+        cap = math.floor(self.config.adapt_max_fraction * active_shadow)
         adapted = sum(
             self._hulls[imo].adapted_from_day is not None for imo in self._in_service
         )
@@ -509,7 +512,7 @@ class SimulatedWorld:
             for imo in self._in_service
             if self._hulls[imo].is_shadow and self._hulls[imo].adapted_from_day is None
         )
-        room = self._adaptation_room()
+        room = self._adaptation_room(self._counts[-1].active_shadow_count)
         shows_from = day + self.config.adapt_delay_days
         for imo in candidates:
             if room == 0:
@@ -534,7 +537,8 @@ class SimulatedWorld:
         if not shadow:
             return
         share = sum(hull.adapted_on(day) for hull in shadow) / len(shadow)
-        room = self._adaptation_room()
+        # The day's active shadow fleet: the hulls in service and those entering now.
+        room = self._adaptation_room(len(shadow) + sum(h.is_shadow for h in entering))
         keep = self.config.adapt_visible_history_multiplier
         for hull in sorted((h for h in entering if h.is_shadow), key=lambda h: h.imo):
             if room == 0:

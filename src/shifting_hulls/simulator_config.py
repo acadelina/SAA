@@ -229,11 +229,12 @@ class SimulatorConfig:
     # d + ``adapt_delay_days`` and lasts for the rest of the run. An adapted
     # hull's daily probability of at least one AIS gap is multiplied by
     # ``adapt_gap_multiplier`` (spec's ``ais_off_prob_multiplier``, D25). A
-    # shadow newcomer enters adapted with the adapted share of the shadow
-    # fleet it joins, and then publishes each prior identity with
-    # probability ``adapt_visible_history_multiplier`` (spec 3, clarification
-    # of Dec 2026). At most ``adapt_max_fraction`` of the S shadow hulls are
-    # adapted at once. ``adaptation_enabled: false`` is the "off" arm of the
+    # shadow newcomer enters adapted with probability equal to the adapted
+    # share of the shadow fleet, within the cap, and then publishes each
+    # prior identity with probability ``adapt_visible_history_multiplier``
+    # (spec 3, clarification of Dec 2026). At most ``adapt_max_fraction`` of
+    # the day's active shadow fleet (S under the default replacement delay)
+    # is adapted at once. ``adaptation_enabled: false`` is the "off" arm of the
     # drift comparison (spec 3.2). Checked by ``__post_init__``.
     adaptation_enabled: bool = True
     adapt_prob: float = 0.20

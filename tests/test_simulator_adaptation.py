@@ -8,14 +8,15 @@ running system.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
 
-from shifting_hulls import simulator_ais
 from shifting_hulls.simulator_ais import draw_hull_day_gaps
 from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_fleet import generate_fleet
+from shifting_hulls.simulator_noise import gap_day_probability
 from shifting_hulls.simulator_world import SimulatedWorld
 
 #: A small fleet: S = 20 shadow hulls, so the 80% cap is 16.
@@ -46,10 +47,27 @@ def run_day(
     return history, messages
 
 
+def run_day_catching(world: SimulatedWorld, day: int, targets: Sequence[str]) -> None:
+    """One day whose plan is ``targets`` (all caught if shadow), filled with clean hulls."""
+    world.start_day(day)
+    eligible = [imo for imo in world.in_service_imos() if world.is_eligible(imo, day)]
+    clean = [imo for imo in eligible if not world.hull(imo).is_shadow]
+    fill = clean[: world.config.inspection_budget - len(targets)]
+    world.inspect(day, [*targets, *fill], f"p-{day:04d}-test")
+    world.end_day(day)
+
+
 def adapted(world: SimulatedWorld) -> dict[str, int]:
     """Every hull of the run that has adapted, with the day it shows from."""
     hulls = (world.hull(imo) for imo in sorted(world.shadow_imos()))
     return {h.imo: h.adapted_from_day for h in hulls if h.adapted_from_day is not None}
+
+
+def adapted_in_service(world: SimulatedWorld) -> list[str]:
+    """The hulls in service, of either label, that have adapted."""
+    return [
+        imo for imo in world.in_service_imos() if world.hull(imo).adapted_from_day is not None
+    ]
 
 
 def test_no_hull_adapts_without_a_catch() -> None:
@@ -70,7 +88,7 @@ def test_a_catch_on_day_d_shows_from_day_d_plus_2_and_only_on_uncaught_shadow_hu
     assert after_catch, "with p = 0.5 some of the 19 candidates adapt"
     assert set(after_catch.values()) == {3}
     assert caught not in after_catch
-    assert all(world.hull(imo).is_shadow for imo in after_catch)
+    assert all(world.hull(imo).is_shadow for imo in adapted_in_service(world))
 
     run_day(world, 2, catches=0)
     run_day(world, 3, catches=0)
@@ -95,30 +113,82 @@ def test_the_cap_holds_and_a_caught_adapted_hull_frees_its_place() -> None:
     cap = math.floor(config.adapt_max_fraction * config.n_shadow)
     world = SimulatedWorld(1003, config)
 
-    def adapted_in_service() -> list[str]:
-        return [imo for imo in world.in_service_imos() if world.hull(imo).adapted_from_day]
-
     run_day(world, 0, catches=1)
-    assert len(adapted_in_service()) == cap == 16
+    assert len(adapted_in_service(world)) == cap == 16
 
     # Catch one adapted hull on day 1: its place goes to a hull that had not
     # adapted, so the count is back at the cap and never above it.
-    world.start_day(1)
-    eligible = [imo for imo in world.in_service_imos() if world.is_eligible(imo, 1)]
-    target = next(imo for imo in eligible if world.hull(imo).adapted_from_day is not None)
-    clean = [imo for imo in eligible if not world.hull(imo).is_shadow]
-    before = set(adapted_in_service())
-    world.inspect(1, [target, *clean[: config.inspection_budget - 1]], "p-0001-test")
-    world.end_day(1)
-    now = set(adapted_in_service())
+    before = set(adapted_in_service(world))
+    target = sorted(before)[0]
+    run_day_catching(world, 1, [target])
+    now = set(adapted_in_service(world))
     assert len(now) == cap
     assert target not in now
     assert len(now - before) == 1
 
     for day in range(2, 12):
         run_day(world, day, catches=3)
-        assert len(adapted_in_service()) <= cap
+        assert len(adapted_in_service(world)) <= cap
         assert world.day_counts[-1].adapted_hulls <= cap
+
+
+def test_the_cap_is_a_share_of_the_day_s_active_shadow_fleet() -> None:
+    """With a 3-day replacement delay the active shadow fleet dips below S."""
+    config = replace(SMALL, adapt_prob=1.0, replacement_delay_days=3)
+    world = SimulatedWorld(1003, config)
+    run_day(world, 0, catches=2)
+    assert len(adapted_in_service(world)) == 16  # 80% of the 20 active on day 0
+
+    # Day 1 starts with 18 active shadow hulls (the replacements enter on
+    # day 3). Catching two adapted hulls leaves 14 adapted, which is already
+    # 80% of 18, so none of the 2 hulls that have not adapted may adapt.
+    run_day_catching(world, 1, sorted(adapted_in_service(world))[:2])
+    assert world.day_counts[1].active_shadow_count == 18
+    assert len(adapted_in_service(world)) == 14 == math.floor(0.8 * 18)
+
+
+def test_a_hull_s_draw_does_not_depend_on_the_other_candidates() -> None:
+    """Spec 3.3 clarification: each draw is keyed on the seed, the day and the hull."""
+    config = replace(SMALL, adapt_prob=0.5, adapt_max_fraction=1.0)
+    first, second = SimulatedWorld(1006, config), SimulatedWorld(1006, config)
+    shadow = sorted(imo for imo in first.in_service_imos() if first.hull(imo).is_shadow)
+    # The same day, but a different hull is caught, so the candidates differ.
+    run_day_catching(first, 0, [shadow[0]])
+    run_day_catching(second, 0, [shadow[1]])
+    both = shadow[2:]
+    decided = [first.hull(imo).adapted_from_day is not None for imo in both]
+    assert decided == [second.hull(imo).adapted_from_day is not None for imo in both]
+    assert any(decided) and not all(decided)
+
+
+def test_the_adaptation_rate_over_many_candidates_is_about_p_adapt() -> None:
+    config = SimulatorConfig(
+        n_hulls=2000, shadow_fraction=0.5, inspection_budget=10, adapt_max_fraction=1.0
+    )
+    world = SimulatedWorld(1007, config)
+    run_day(world, 0, catches=1)
+    candidates = config.n_shadow - 1
+    # 999 candidates: the standard error of the rate is about 0.013.
+    assert len(adapted_in_service(world)) / candidates == pytest.approx(0.20, abs=0.04)
+
+
+def test_a_newcomer_enters_adapted_only_within_the_cap() -> None:
+    """The newcomers' room is what the cap leaves (spec 3.3 clarification)."""
+    # adapt_prob = 0: only newcomers adapt, so the room is set by hand below.
+    config = replace(SMALL, adapt_prob=0.0)
+    world = SimulatedWorld(1008, config)
+    run_day(world, 0, catches=5)
+    # 14 of the 15 shadow hulls in service show adapted behaviour on day 1:
+    # the share is 14/15 and the cap of 16 leaves room for 2 of the 5 newcomers.
+    in_service = sorted(imo for imo in world.in_service_imos() if world.hull(imo).is_shadow)
+    for imo in in_service[:14]:
+        world.hull(imo).adapted_from_day = 1
+    world.start_day(1)
+    newcomers = [imo for imo in world.in_service_imos() if world.entry_day(imo) == 1]
+    entered_adapted = [imo for imo in newcomers if world.hull(imo).adapted_from_day == 1]
+    assert sum(world.hull(imo).is_shadow for imo in newcomers) == 5
+    assert len(entered_adapted) == 2
+    assert len(adapted_in_service(world)) == 16 == world.day_counts[1].adapted_hulls
 
 
 def test_the_same_seed_gives_the_same_adaptation() -> None:
@@ -130,25 +200,21 @@ def test_the_same_seed_gives_the_same_adaptation() -> None:
     assert adapted(first)
 
 
-def test_the_gap_multiplier_applies_to_adapted_hulls_from_their_first_day(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    multipliers: list[float] = []
-    original = simulator_ais.draw_gap_windows
-
-    def recording(*args: object, gap_day_multiplier: float = 1.0) -> object:
-        multipliers.append(gap_day_multiplier)
-        return original(*args, gap_day_multiplier=gap_day_multiplier)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(simulator_ais, "draw_gap_windows", recording)
+def test_an_adapted_hull_has_twice_the_gappy_days_from_its_first_adapted_day() -> None:
     config = SimulatorConfig(n_hulls=20)
     hull = generate_fleet(1001, config).hulls[0]
-    draw_hull_day_gaps(1001, 3, hull, config)
-    hull.adapted_from_day = 4
-    draw_hull_day_gaps(1001, 3, hull, config)
-    draw_hull_day_gaps(1001, 4, hull, config)
-    draw_hull_day_gaps(1001, 9, hull, config)
-    assert multipliers == [1.0, 1.0, 2.0, 2.0]
+    days = range(4000)
+    off = [bool(draw_hull_day_gaps(1001, day, hull, config)) for day in days]
+    hull.adapted_from_day = 2000
+    on = [bool(draw_hull_day_gaps(1001, day, hull, config)) for day in days]
+
+    assert on[:2000] == off[:2000]
+    # A gappy day stays gappy; some gapless days turn gappy (D25).
+    assert all(gappy_on or not gappy_off for gappy_on, gappy_off in zip(on, off, strict=True))
+    p_gap = gap_day_probability(config.ais_gap_mean_per_hull_day, config.ais_gap_count_dispersion)
+    assert sum(off) / len(off) == pytest.approx(p_gap, abs=0.03)
+    doubled = min(1.0, config.adapt_gap_multiplier * p_gap)
+    assert sum(on[2000:]) / 2000 == pytest.approx(doubled, abs=0.03)
 
 
 def test_adaptation_off_changes_nothing_but_the_adapted_hulls() -> None:

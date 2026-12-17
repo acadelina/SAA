@@ -122,11 +122,12 @@ generic_remark_rate: 0.05
 # catch, each uncaught shadow hull adapts with adapt_prob and shows it from
 # adapt_delay_days later, for the rest of the run: its daily probability of
 # at least one AIS gap is multiplied by adapt_gap_multiplier. A shadow
-# newcomer enters adapted with the adapted share of the shadow fleet and
-# then publishes each prior identity with probability
-# adapt_visible_history_multiplier. At most adapt_max_fraction of the S
-# shadow hulls are adapted at once. adaptation_enabled: false is the "off"
-# arm of the drift comparison.
+# newcomer enters adapted with probability equal to the adapted share of the
+# shadow fleet, within the cap, and then publishes each prior identity with
+# probability adapt_visible_history_multiplier. At most adapt_max_fraction of
+# the day's active shadow fleet (S under the default replacement delay) is
+# adapted at once. adaptation_enabled: false is the "off" arm of the drift
+# comparison.
 adaptation_enabled: true
 adapt_prob: 0.20
 adapt_delay_days: 2

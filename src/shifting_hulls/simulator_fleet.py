@@ -22,7 +22,8 @@ that replaces a caught one (``generate_replacement``). When a replacement
 enters, and everything else about catches and cooldown, is decided by
 ``simulator_world``, and so is hull adaptation, which this module only
 stores on the hull (``Hull.adapted_from_day``). The compliance and
-inspection-result streams are not modelled here.
+inspection-result streams are generated elsewhere (``simulator_compliance``,
+``simulator_world``).
 """
 
 from __future__ import annotations
