@@ -39,7 +39,7 @@ Every number the Milestone 2 plan relies on, with where it came from and what li
 
 ## Risk scorer on the simulator (E10, our own measurement)
 
-Development seeds 1001 to 1005, 30 days, default strength (`text_signal` = `coupling_signal` = 0.5), K = 20, N = 1000, in process (`python -I scripts/analysis/measure_scorer.py`, commit `5942ea4`, the merge of #13's final stream). Fast setting: 2 AIS messages per hull-day instead of 20 (the features use AIS only for identities, presence, ship type and silences). Each seed's scorer is trained on the other four seeds' selective labels of days 0 to 14 (churn-rule and random runs), then runs that seed for 30 days. Values are the mean over the 5 seeds with the SD between seeds. Compare with the pilot figures above (12.5, 9.4, 1.0 per day; AUC 0.84, implied 0.89): those come from one top-20 list on a fresh real cohort, these from 30 days of removal and replacement on the uncalibrated simulator (E5 still open), so only the ordering and the rough range compare.
+Development seeds 1001 to 1005, 30 days, default strength (`text_signal` = `coupling_signal` = 0.5), K = 20, N = 1000, in process (`python -I scripts/analysis/measure_scorer.py`, commit `d779aad`, the merge of #13's final stream; the same tree was first committed as `5942ea4`, reworded before publishing). Fast setting: 2 AIS messages per hull-day instead of 20 (the features use AIS only for identities, presence, ship type and silences). Each seed's scorer is trained on the other four seeds' selective labels of days 0 to 14 (churn-rule and random runs), then runs that seed for 30 days. Values are the mean over the 5 seeds with the SD between seeds. Compare with the pilot figures above (12.5, 9.4, 1.0 per day; AUC 0.84, implied 0.89): those come from one top-20 list on a fresh real cohort, these from 30 days of removal and replacement on the uncalibrated simulator (E5 still open), so only the ordering and the rough range compare.
 
 | Claim | Value | Source | How it was measured | Caveat |
 |---|---|---|---|---|
@@ -59,7 +59,7 @@ The same script at s = 0 (`text_signal` = `coupling_signal` = 0) gave the scorer
 
 | Claim | Value | Source | How it was measured | Caveat |
 |---|---|---|---|---|
-| P, scorer without event recency, s = 0.5 | 11.27 (SD 0.75) | E11 | As E10, commit `d899a63`; the scorer's features are D27's list | This is the scorer the evaluation uses. Churn rule 3.60 and random 1.08 are unchanged (they read no compliance data) |
+| P, scorer without event recency, s = 0.5 | 11.27 (SD 0.75) | E11 | As E10, commit `03f7ef2` (first `d899a63`, reworded before publishing); D27's list then, with the three event counts | Superseded by E12, which drops the event counts as well. Churn rule 3.60 and random 1.08 are unchanged (they read no compliance data) |
 | P, same scorer, s = 0 | 10.97 (SD 0.79) | E11 | Same, both strengths 0 | The scorer still gains 0.31 at s = 0.5, positive on all 5 seeds (0.14 to 0.53). Likely the all-time event counts of young hulls: #13 pays for a coupled event by thinning the next 20 days, so a shadow newcomer's events come early. Not established; for #13 and the spec to look at |
 | Population AUC, scorer without event recency | 0.968 at both s = 0.5 and s = 0 | E11 | As E10 | The ranking quality does not move with the strength |
 | P, scorer without ship type, s = 0.5 and s = 0 | 5.22 and 5.03 | E11 | `is_tanker` dropped | Ship type is worth about 6 of the scorer's 11.3 |
@@ -67,6 +67,18 @@ The same script at s = 0 (`text_signal` = `coupling_signal` = 0) gave the scorer
 | P, scorer retrained on day 15, s = 0.5 | 11.59 (SD 0.82) | E11 | Retrained on its own outcomes before day 15 | No adaptation on this branch, so no drift to recover |
 | Population AUC with listing events as extra positive labels | 0.924 | E11 | As E10 | Below the 0.968 without them, so they stay off (D28) |
 | Feature build and scoring of one day, in process | 167 ms median (max 370 ms) for 2,937 known hulls | E11 | As E10 | Same machine |
+
+Review of E11 found the remaining 0.31 is the three all-time event counts: a young shadow hull's coupled entry event puts its count ahead, and the trees combine the count with its age. They were moved out of the scorer with the other compliance features (D27) and the measurement repeated as E12.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| P, scorer on AIS features only, s = 0.5 and s = 0 | 10.873 (SD 0.84) at both | E12 | As E10, commit `1532871`; per seed 10.77, 10.43, 11.87, 9.77, 11.53 at both strengths | The scorer used for the evaluation seeds (frozen version `ec2e221889d4`, the same at both strengths). The gap between strengths is exactly 0 on every seed |
+| Population AUC, scorer on AIS features only | 0.968 (SD 0.007) at both | E12 | As E10 | Churn rule 0.829 |
+| P, scorer without ship type | 4.947 (SD 0.36) | E12 | `is_tanker` dropped | Ship type is worth about 6 of the scorer's 10.9 |
+| P, scorer retrained on day 15 | 11.28 (SD 0.67) | E12 | As E10 | No adaptation on this branch, so no drift to recover |
+| P, scorer plus the agent's features (text hints, compliance), s = 0.5 and s = 0 | 11.94 and 11.41 | E12 | Sensitivity row, not a method | At s = 0 these add 0.53 over the scorer (per seed 1.10, 0.54, 0.20, 0.86, -0.03). Spec 4.2 says the compliance stream carries no label information at s = 0, so this is either noise between differently trained models or a zero-signal leak the agent could also use; for the negative control of plan Section 6 to settle |
+| Population AUC with listing events as extra positive labels | 0.839 | E12 | As E10 | Far below 0.968, now that the listing count is not a feature; they stay off (D28) |
+| Feature build and scoring of one day, in process | 176 ms median (max 343 ms) for 2,937 known hulls | E12 | As E10 | Same machine. From PostgreSQL 336 to 394 ms for 1,000 hulls (E10 row above; the AIS-only feature set reads the same tables) |
 
 ## Simulator design checks (our own computation, not data)
 
