@@ -45,6 +45,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
+from shifting_hulls import metrics as run_metrics
 from shifting_hulls.features import FEATURE_NAMES, MODEL_FEATURES
 from shifting_hulls.scorer import (
     LabelledRow,
@@ -80,7 +81,7 @@ class SeedRuns:
 
 
 def primary_metric(run: StreamRun, budget: int) -> float:
-    return 20 / budget * statistics.mean(c.catches for c in run.day_counts)
+    return run_metrics.primary_metric([c.catches for c in run.day_counts], budget)
 
 
 def run_system(

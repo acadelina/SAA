@@ -30,6 +30,7 @@ import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from shifting_hulls import metrics
 from shifting_hulls.baselines import pick_random
 from shifting_hulls.plan_validator import (
     DEFAULT_LIVENESS_DAYS,
@@ -62,7 +63,7 @@ class LoopRun:
     @property
     def primary_metric(self) -> float:
         """P = (20 / K) * mean of c_d, catches per 20 inspections (Section 2.1)."""
-        return 20 / self.budget * sum(self.catches) / len(self.catches)
+        return metrics.primary_metric(self.catches, self.budget)
 
 
 def random_method(rng: random.Random, budget: int) -> PlanMethod:
