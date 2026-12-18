@@ -61,7 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_day  # noqa: E402
 
-from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, AgentSetup  # noqa: E402
+from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, STUB_AGENT, AgentSetup  # noqa: E402
 from shifting_hulls.baselines import pick_random  # noqa: E402
 from shifting_hulls.consumer import Consumer, RedisStreamSource  # noqa: E402
 from shifting_hulls.llm import LLMSettings  # noqa: E402
@@ -177,7 +177,7 @@ def agent_decider(
     seed: int,
     scorer: RiskScorer,
     method: str = "stub_agent",
-    setup: AgentSetup = run_day.STUB_AGENT,
+    setup: AgentSetup = STUB_AGENT,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> Decide:
     """An agent's plan for each day, through the MCP tools, from the database."""
@@ -302,7 +302,7 @@ def run_loop(
                     seed,
                     scorer,
                     method,
-                    agent or run_day.STUB_AGENT,
+                    agent or STUB_AGENT,
                     agent_timeout_seconds,
                 )
             elif scorer is not None:

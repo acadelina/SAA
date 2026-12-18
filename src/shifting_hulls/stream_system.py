@@ -34,10 +34,10 @@ from collections.abc import Mapping, Sequence
 
 from shifting_hulls.agent import (
     DEFAULT_TIMEOUT_SECONDS,
+    STUB_AGENT,
     AgentResult,
     AgentSetup,
     run_agent_day,
-    stub_agent,
 )
 from shifting_hulls.agent_tools import day_view_from_store
 from shifting_hulls.baselines import RankedHull, pick_random
@@ -50,7 +50,7 @@ from shifting_hulls.simrng import derive_rng
 #: Methods that plan through the agent's MCP tools, with their default agent
 #: (``None``: the caller passes one, built from its LLM settings).
 AGENT_METHODS: dict[str, AgentSetup | None] = {
-    "stub_agent": AgentSetup(stub_agent),
+    "stub_agent": STUB_AGENT,
     "agent": None,
 }
 METHODS = ("churn_rule", "random", "scorer", *AGENT_METHODS)

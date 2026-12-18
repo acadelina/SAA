@@ -9,9 +9,10 @@ identity as AIS shows it: the rows that share an MMSI and a reported IMO
 fix. The agent's ``get_timeline`` tool returns these records and its
 ``resolve_identity`` tool takes them back. Both return ``{"same_hull",
 "confidence", "reason"}``; the LLM resolver adds ``"error"``, which is
-``None`` unless the model could not be asked or its reply did not parse (then
-``same_hull`` is false and ``confidence`` 0, so the failure is never mistaken
-for a verdict). ``scripts/analysis/measure_resolver.py`` compares the two (E13).
+``None`` unless the model could not be asked, another model answered, or its
+reply did not parse (then ``same_hull`` is false and ``confidence`` 0, so the
+failure is never mistaken for a verdict).
+``scripts/analysis/measure_resolver.py`` compares the two (E13).
 
 **What this module may know.** Only published AIS, through the feature
 service's aggregates. It imports no simulator module.
@@ -252,8 +253,9 @@ def llm_resolve(
 ) -> dict[str, Any]:
     """The LLM resolver's verdict on ``records``, with ``"error"`` set if there is none.
 
-    A failed request or a reply that is not a verdict comes back as
-    ``same_hull`` false with confidence 0 and the cause in ``"error"``.
+    A failed request, an answer from another model than ``settings.model``, or
+    a reply that is not a verdict comes back as ``same_hull`` false with
+    confidence 0 and the cause in ``"error"``.
     """
     if len(records) < 2:
         raise ValueError("resolving identities needs at least two records")
@@ -262,6 +264,11 @@ def llm_resolve(
             messages=resolver_messages(records),  # type: ignore[arg-type]
             **settings.request(),
         )
+        if response.model != settings.model:
+            raise ValueError(
+                f"asked for model {settings.model!r} but {response.model!r} answered; "
+                "set VLLM_MODEL to the model the server serves"
+            )
         choice = response.choices[0]
         if choice.finish_reason == "length":
             raise ValueError("the reply was cut off by the token budget (VLLM_MAX_TOKENS)")

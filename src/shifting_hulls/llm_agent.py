@@ -25,7 +25,8 @@ is data the model reads, never part of the system or user prompt, and nothing
 in this module acts on it.
 
 Each model turn is logged at INFO (latency, tokens, tool calls), so a run can
-be followed from the terminal.
+be followed from the terminal, and its text (thinking removed, first 300
+characters) at DEBUG.
 
 **What this module may know.** Only what the tools return.
 """
@@ -167,6 +168,7 @@ async def _plan(
                 "(VLLM_MAX_TOKENS)"
             )
         content = strip_thinking(choice.message.content)
+        logger.debug("model turn %d text: %r", turn, content[:300])
         if not tool_calls:
             if reminded:
                 raise AgentStopped(
@@ -238,7 +240,7 @@ def llm_agent_setup(settings: LLMSettings) -> AgentSetup:
     return AgentSetup(
         agent=make_llm_agent(settings),
         resolve=partial(llm_resolve, client=sync_client(settings), settings=settings),
-        info={
+        plan_detail={
             "model": settings.model,
             "agent_prompt": AGENT_PROMPT_VERSION,
             "resolver_prompt": RESOLVER_PROMPT_VERSION,

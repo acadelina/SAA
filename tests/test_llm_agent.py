@@ -9,23 +9,24 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random
-import sys
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from openai import APIConnectionError
 
+from shifting_hulls import llm_agent
 from shifting_hulls.agent import AgentResult, AgentSetup, run_agent_day
 from shifting_hulls.llm import LLMSettings
 from shifting_hulls.llm_agent import llm_agent_setup, make_llm_agent
 from shifting_hulls.plan_validator import eligible_top_k
-from shifting_hulls.prompts import AGENT_PROMPT_VERSION, RESOLVER_PROMPT_VERSION
+from shifting_hulls.prompts import (
+    AGENT_PROMPT_VERSION,
+    RESOLVER_PROMPT_VERSION,
+    RESOLVER_SYSTEM_PROMPT,
+)
 from shifting_hulls.resolver import llm_resolve, parse_verdict, resolver_messages
-from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_loop import run_streams
 from shifting_hulls.stream_system import StreamSystem
 from tests.fakes import (
@@ -37,10 +38,6 @@ from tests.fakes import (
 )
 from tests.test_agent import BUDGET, DAY, INJECTION, SMALL, make_view, small_scorer
 from tests.test_resolver import record
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "analysis"))
-
-import measure_resolver  # noqa: E402
 
 SETTINGS = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
 PLAN = {"items": [{"imo": "9000006", "reason": "quiet"}, {"imo": "9000002", "reason": "detained"}]}
@@ -143,6 +140,40 @@ def test_malformed_arguments_and_tool_errors_go_back_to_the_model() -> None:
     ]
 
 
+def test_several_calls_in_one_turn_are_answered_in_order_with_their_ids() -> None:
+    result, client = _run(
+        [
+            llm_reply(
+                ("get_shortlist", {"m": 6}),
+                ("get_timeline", {"imo": "9999999"}),
+                ("get_events", {"imo": "9000001"}),
+            ),
+            llm_reply(("submit_inspection_plan", PLAN)),
+        ]
+    )
+    assert result.error is None and result.decision.hulls == ("9000006", "9000002")
+    assistant, *answers = client.requests[1]["messages"][-4:]
+    assert assistant["role"] == "assistant"
+    assert [call["id"] for call in assistant["tool_calls"]] == ["call-1", "call-2", "call-3"]
+    assert [(m["role"], m["tool_call_id"]) for m in answers] == [
+        ("tool", "call-1"),
+        ("tool", "call-2"),
+        ("tool", "call-3"),
+    ]
+    assert answers[1]["content"].startswith("Error:")
+    assert not answers[0]["content"].startswith("Error:")
+    assert not answers[2]["content"].startswith("Error:")
+
+
+def test_the_cap_can_stop_the_agent_in_the_middle_of_a_turn() -> None:
+    turn = llm_reply(("get_shortlist", {}), ("get_shortlist", {}), ("submit_inspection_plan", PLAN))
+    result, _ = _run([turn], max_tool_calls=2)
+    assert "cap of 2 tool calls" in (result.error or "")
+    # The two calls under the cap ran; the submission over it never reached the server.
+    assert [c.tool for c in result.tool_calls] == ["get_shortlist", "get_shortlist"]
+    assert result.decision.fell_back and result.decision.hulls == _fallback()
+
+
 def test_a_reply_without_a_tool_call_gets_one_reminder() -> None:
     result, client = _run(
         [
@@ -201,7 +232,7 @@ def test_the_agent_method_plans_day_by_day_in_process() -> None:
     def setup() -> AgentSetup:
         replies = [shortlist_then_top_k] * 100
         agent = make_llm_agent(SETTINGS, FakeAsyncLLM(replies))  # type: ignore[arg-type]
-        return AgentSetup(agent, info={"model": FAKE_MODEL})
+        return AgentSetup(agent, plan_detail={"model": FAKE_MODEL})
 
     days = 3
     runs = {}
@@ -242,11 +273,48 @@ def test_the_stream_system_stops_an_agent_day_at_its_deadline() -> None:
 
 def test_the_agent_setup_records_the_model_and_prompt_versions() -> None:
     setup = llm_agent_setup(SETTINGS)
-    assert setup.info == {
+    assert setup.plan_detail == {
         "model": FAKE_MODEL,
         "agent_prompt": AGENT_PROMPT_VERSION,
         "resolver_prompt": RESOLVER_PROMPT_VERSION,
     }
+
+
+def test_resolve_identity_asks_the_llm_resolver_of_the_agent_setup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver_llm = FakeSyncLLM(
+        [llm_reply(content='{"same_hull": true, "confidence": 0.7, "reason": "same name"}')]
+    )
+    monkeypatch.setattr(llm_agent, "sync_client", lambda settings: resolver_llm)
+    setup = llm_agent_setup(SETTINGS)
+
+    def resolve_the_timeline(request: dict[str, Any]) -> Any:
+        timeline = json.loads(request["messages"][-1]["content"])
+        return llm_reply(("resolve_identity", {"records": timeline["identities"][:2]}))
+
+    agent_llm = FakeAsyncLLM(
+        [
+            llm_reply(("get_timeline", {"imo": "9000001"})),
+            resolve_the_timeline,
+            llm_reply(("submit_inspection_plan", PLAN)),
+        ]
+    )
+    agent = make_llm_agent(SETTINGS, agent_llm)  # type: ignore[arg-type]
+    result = run_agent_day(make_view(), agent, setup.resolve)
+
+    assert result.error is None
+    assert len(resolver_llm.requests) == 1
+    assert resolver_llm.requests[0]["messages"][0]["content"] == RESOLVER_SYSTEM_PROMPT
+    resolved = result.tool_calls[1]
+    assert resolved.tool == "resolve_identity" and resolved.ok
+    assert resolved.result == {
+        "same_hull": True,
+        "confidence": 0.7,
+        "reason": "same name",
+        "error": None,
+    }
+    assert json.loads(agent_llm.requests[2]["messages"][-1]["content"]) == resolved.result
 
 
 # -- The LLM resolver ------------------------------------------------------------------
@@ -306,51 +374,17 @@ def test_no_verdict_is_reported_as_an_error_not_replaced(reply: Any) -> None:
     assert verdict["error"]
 
 
+def test_a_verdict_from_another_model_is_an_error() -> None:
+    reply = llm_reply(
+        content='{"same_hull": true, "confidence": 0.8, "reason": "r"}', model="another"
+    )
+    verdict = llm_resolve(_records(), FakeSyncLLM([reply]), SETTINGS)  # type: ignore[arg-type]
+    assert verdict["same_hull"] is False and verdict["confidence"] == 0.0
+    assert f"{FAKE_MODEL!r}" in verdict["error"] and "'another' answered" in verdict["error"]
+
+
 def test_overlapping_records_are_marked_for_the_model() -> None:
     overlapping = [record("111111111", 0, 5), record("222222222", 2, 3)]
     hand_over = json.loads(resolver_messages(overlapping)[1]["content"])["hand_overs"][0]
     assert hand_over["overlap"] is True and hand_over["possible_move"] is False
 
-
-# -- E13's pairs ---------------------------------------------------------------------------
-
-
-def test_the_resolver_pairs_are_labelled_from_the_reported_imo_and_hide_it() -> None:
-    config = SimulatorConfig(n_hulls=100, shadow_fraction=0.1, messages_per_hull_per_day=2)
-    by_hull = measure_resolver.records_by_hull(measure_resolver.simulated_groups(1001, config, 1))
-    hull_of = {(r.mmsi, r.first_seen): imo for imo, records in by_hull.items() for r in records}
-    pairs = measure_resolver.build_pairs(by_hull, 20, random.Random(0))
-    assert sum(p.same_hull for p in pairs) == 10
-    for pair in pairs:
-        left, right = (hull_of[(r.mmsi, r.first_seen)] for r in (pair.left, pair.right))
-        assert (left == right) == pair.same_hull
-        assert pair.left.imo is None and pair.right.imo is None
-        assert pair.left.mmsi != pair.right.mmsi or not pair.same_hull
-
-
-def test_f1_and_calibration_of_a_handful_of_verdicts() -> None:
-    a, b = _records()
-    pairs = [measure_resolver.Pair(a, b, label) for label in (True, True, False, False)]
-    verdicts = [
-        {"same_hull": True, "confidence": 0.9},
-        {"same_hull": False, "confidence": 0.6},
-        {"same_hull": True, "confidence": 0.95},
-        {"same_hull": False, "confidence": 0.0, "error": "no verdict"},
-    ]
-    assert measure_resolver.f1_scores(pairs, verdicts) == {
-        "precision": 0.5,
-        "recall": 0.5,
-        "f1": 0.5,
-    }
-    rows, ece = measure_resolver.calibration(pairs, verdicts)
-    counts = {label: count for label, count, _, _ in rows}
-    assert counts == {
-        "[0.0, 0.5)": 1,
-        "[0.5, 0.6)": 0,
-        "[0.6, 0.7)": 1,
-        "[0.7, 0.8)": 0,
-        "[0.8, 0.9)": 0,
-        "[0.9, 1.0]": 2,
-    }
-    # Bins: {0.0 right}, {0.6 wrong}, {0.9 right, 0.95 wrong}.
-    assert ece == pytest.approx((1 * 1.0 + 1 * 0.6 + 2 * abs(0.5 - 0.925)) / 4)

@@ -1188,8 +1188,8 @@ def test_the_llm_agent_loop_records_its_model_and_falls_back_when_the_model_is_d
     # Day 0: shortlist, submit. Day 1: the server is down. Day 2 on: shortlist, submit.
     replies = [shortlist_then_top_k] * 2 + [down] + [shortlist_then_top_k] * 2 * LOOP_DAYS
     settings = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
-    info = {"model": FAKE_MODEL, "agent_prompt": AGENT_PROMPT_VERSION}
-    setup = AgentSetup(make_llm_agent(settings, FakeAsyncLLM(replies)), info=info)  # type: ignore[arg-type]
+    plan_detail = {"model": FAKE_MODEL, "agent_prompt": AGENT_PROMPT_VERSION}
+    setup = AgentSetup(make_llm_agent(settings, FakeAsyncLLM(replies)), plan_detail=plan_detail)  # type: ignore[arg-type]
     run = run_loop.run_loop(
         1001,
         LOOP_CONFIG,
@@ -1203,7 +1203,7 @@ def test_the_llm_agent_loop_records_its_model_and_falls_back_when_the_model_is_d
     assert not run.skipped_days
     plans = db.execute("SELECT day, plan_id, status, detail FROM plans ORDER BY plan_id").fetchall()
     by_day = {(day, status): (plan_id, detail) for day, plan_id, status, detail in plans}
-    assert by_day[(0, "accepted")] == ("p-0000-agent", info)
+    assert by_day[(0, "accepted")] == ("p-0000-agent", plan_detail)
     rejected = by_day[(1, "rejected")][1]
     assert rejected["proposed"] == [] and "APIConnectionError" in rejected["reasons"][0]
     assert rejected["model"] == FAKE_MODEL

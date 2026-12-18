@@ -4,6 +4,13 @@ The LLM is never trained; only these texts change. A change to a prompt's
 wording gets a new version id, and the version is stored with every plan the
 prompt made (``plans.detail``), so a result can always be traced to the exact
 prompt. Prompt work uses the development seeds, never the evaluation seeds.
+
+One exception is on record (D32): agent-v1's wording, and the ``eligible_only``
+argument of ``get_shortlist`` that it asks for, were changed after a smoke run
+on evaluation seed 2001, days 0 to 2, because the frozen development scorer
+refuses development seeds. Seed 2001 days 0-2 therefore shaped agent-v1. The
+replacement smoke check is E15, on development seed 1005 with a scorer trained
+on seeds 1001 to 1004; whether seed 2001 stays in E6 is a team decision.
 """
 
 from __future__ import annotations
@@ -19,7 +26,8 @@ that hide their history by changing identity (MMSI, name, flag).
 How to work:
 1. Call get_shortlist first with m = {shortlist} and eligible_only = true. \
 It returns the risk scorer's riskiest hulls that may be inspected today, \
-with their features. The scorer ranks on AIS identity features only. The compliance \
+with their features. The scorer ranks on AIS features only (identity changes, \
+silences, ship type). The compliance \
 features (listings, detentions, registry_changes, events_30d, \
 days_since_last_event) and the remark features (has_remark, \
 remark_names_own_mmsi) are not in its score: weighing them is your job.

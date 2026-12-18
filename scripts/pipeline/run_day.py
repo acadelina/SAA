@@ -61,7 +61,7 @@ from datetime import datetime, timedelta
 
 import psycopg
 
-from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, AgentSetup, run_agent_day, stub_agent
+from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, STUB_AGENT, AgentSetup, run_agent_day
 from shifting_hulls.agent_tools import load_day_view
 from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.features import load_features
@@ -91,7 +91,6 @@ METHOD = "churn_rule"
 SCORER_METHOD = "scorer"
 STUB_AGENT_METHOD = "stub_agent"
 AGENT_METHOD = "agent"
-STUB_AGENT = AgentSetup(stub_agent)
 
 #: Ranks every known hull for a day, best first, from the database only.
 Ranker = Callable[[psycopg.Connection, int, datetime], list[RankedHull]]
@@ -186,7 +185,7 @@ def plan_agent_day(
 
     The tools read the day's view from the clean tables, ranked by ``scorer``,
     which is also the fallback. The agent's reasons become the items'
-    reasons. The plan's ``detail`` gets ``setup.info`` (the LLM agent's model
+    reasons. The plan's ``detail`` gets ``setup.plan_detail`` (the LLM agent's model
     and prompt versions) and the agent's error, if any, as ``agent_error``.
     The tool calls are stored only with a freshly inserted plan: rerunning a
     stored day writes nothing new (or raises ``PlanConflict`` if the plan
@@ -194,7 +193,7 @@ def plan_agent_day(
     """
     view = load_day_view(conn, day, budget, scorer.rank, clean_cooldown_days=clean_cooldown_days)
     result = run_agent_day(view, setup.agent, setup.resolve, timeout_seconds=timeout_seconds)
-    detail = dict(setup.info)
+    detail = dict(setup.plan_detail)
     if result.error is not None:
         detail["agent_error"] = result.error
     short: ShortPlanError | None = None

@@ -22,7 +22,8 @@ Run with:
    class: precision, recall and F1, then calibration over confidence bins
    (count, mean confidence, share of verdicts that were right) and the
    expected calibration error. An LLM reply that is not a verdict counts as
-   "different hulls" with confidence 0, and is counted separately.
+   "different hulls" in precision, recall and F1, is counted separately, and
+   is left out of the calibration table and its error: it has no confidence.
 
 In this simulator a hull keeps its name and flag when it changes MMSI, so
 the names can decide most pairs; the baseline does not read names.
@@ -35,12 +36,13 @@ import logging
 import random
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 from shifting_hulls.features import IdentityGroup
 from shifting_hulls.llm import LLMSettings, sync_client
+from shifting_hulls.mcp_server import Resolve
 from shifting_hulls.resolver import IdentityRecord, llm_resolve, track_match
 from shifting_hulls.simulator_config import SimulatorConfig, load_config
 from shifting_hulls.simulator_loop import run_streams
@@ -48,8 +50,6 @@ from shifting_hulls.stream_system import StreamSystem
 
 #: Upper edges of the confidence bins; the first bin starts at 0.
 BIN_EDGES = (0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
-
-Resolve = Callable[[Sequence[IdentityRecord]], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -135,9 +135,13 @@ def f1_scores(pairs: Sequence[Pair], verdicts: Sequence[dict[str, Any]]) -> dict
 def calibration(
     pairs: Sequence[Pair], verdicts: Sequence[dict[str, Any]]
 ) -> tuple[list[tuple[str, int, float, float]], float]:
-    """Rows of (bin, count, mean confidence, accuracy) and the expected calibration error."""
+    """Rows of (bin, count, mean confidence, accuracy) and the expected calibration error.
+
+    Verdicts with an ``"error"`` (no verdict, so no confidence) are left out.
+    """
+    scored = [(p, v) for p, v in zip(pairs, verdicts, strict=True) if not v.get("error")]
     bins: dict[int, list[tuple[float, bool]]] = defaultdict(list)
-    for pair, verdict in zip(pairs, verdicts, strict=True):
+    for pair, verdict in scored:
         confidence = float(verdict["confidence"])
         index = next(i for i, edge in enumerate(BIN_EDGES) if confidence < edge or edge == 1.0)
         bins[index].append((confidence, verdict["same_hull"] == pair.same_hull))
@@ -153,7 +157,7 @@ def calibration(
         mean_confidence = sum(c for c, _ in members) / len(members)
         accuracy = sum(right for _, right in members) / len(members)
         rows.append((label, len(members), mean_confidence, accuracy))
-        ece += len(members) / len(pairs) * abs(accuracy - mean_confidence)
+        ece += len(members) / len(scored) * abs(accuracy - mean_confidence)
     return rows, ece
 
 
@@ -165,6 +169,8 @@ def report(name: str, pairs: Sequence[Pair], verdicts: Sequence[dict[str, Any]])
         f"F1 {scores['f1']:.3f}" + (f"; {errors} replies were not a verdict" if errors else "")
     )
     rows, ece = calibration(pairs, verdicts)
+    if errors:
+        print(f"  calibration over the {len(verdicts) - errors} verdicts; those {errors} left out")
     print(f"  {'confidence':<12} {'count':>5} {'mean conf':>9} {'accuracy':>8}")
     for label, count, mean_confidence, accuracy in rows:
         print(f"  {label:<12} {count:>5} {mean_confidence:>9.3f} {accuracy:>8.3f}")

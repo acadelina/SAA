@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from functools import cache
@@ -336,6 +338,27 @@ def test_a_valid_submission_stands_when_the_agent_fails_afterwards() -> None:
     assert result.decision.hulls == ("9000006", "9000002")
     assert result.reasons == {"9000006": "test", "9000002": "test"}
     assert result.error == "the agent failed: RuntimeError: lost the connection"
+
+
+def test_a_blocking_resolver_cannot_hold_the_day_past_its_deadline() -> None:
+    release = threading.Event()
+
+    def slow_resolve(records: Any) -> dict[str, Any]:
+        release.wait(10)  # a sync model request that hangs
+        return {"same_hull": True, "confidence": 1.0, "reason": "too late"}
+
+    async def agent(session: ClientSession, budget: int) -> None:
+        timeline = await call_tool(session, "get_timeline", {"imo": "9000001"})
+        await call_tool(session, "resolve_identity", {"records": timeline["identities"][:2]})
+
+    start = time.perf_counter()
+    try:
+        result = run_agent_day(make_view(), agent, slow_resolve, timeout_seconds=0.2)
+    finally:
+        release.set()
+    assert time.perf_counter() - start < 2
+    assert result.error == "the agent failed: timed out after 0.2 s"
+    assert result.decision.fell_back and result.decision.hulls == ("9000001", "9000002")
 
 
 # -- StreamSystem ---------------------------------------------------------------

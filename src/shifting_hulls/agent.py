@@ -10,7 +10,8 @@ or submitted an invalid plan), the decision is the plan validator's fallback,
 the scorer's eligible top-K, and ``error`` says why (plan Section 3.3: a plan
 is always delivered). A valid submission stands even if the agent fails
 afterwards; ``error`` still reports the failure. The deadline can only stop an
-agent that awaits, so an agent calls its model with an async client.
+agent that awaits, so an agent calls its model with an async client, and the
+server runs the resolver in a worker thread.
 
 :func:`stub_agent` is the plan's Week 4 stub: it reads the shortlist and
 submits the scorer's top K eligible hulls, on exactly the path the real
@@ -45,11 +46,10 @@ logger = logging.getLogger(__name__)
 Agent = Callable[[ClientSession, int], Awaitable[None]]
 
 #: The wall-clock seconds one agent day may take before it is stopped and falls
-#: back. The LLM agent (``shifting_hulls.llm_agent``) makes up to 12 tool calls,
-#: and qwen3-8b took 25 to 55 s per model turn with reasoning on, so 12 turns
-#: of one call each fit in about 10 minutes; a 30-day run is then at most 5
-#: hours. One model request may take up to ``VLLM_TIMEOUT`` (120 s) on top of
-#: that inside the deadline, which bounds the day whatever happens.
+#: back (D32). At the 25 to 55 s per model turn measured with qwen3-8b in the
+#: smoke run (``docs/evidence_log.md``), 600 s holds about 11 to 24 single-call
+#: turns. Async model requests and resolver requests still running at the
+#: deadline are cancelled or abandoned, so the day ends on time.
 DEFAULT_TIMEOUT_SECONDS = 600.0
 
 
@@ -64,7 +64,7 @@ class AgentSetup:
     agent: Agent
     resolve: Resolve = track_match
     #: Stored with each day's plan (``plans.detail``): model id and prompt versions.
-    info: Mapping[str, str] = field(default_factory=dict)
+    plan_detail: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -151,3 +151,7 @@ async def stub_agent(session: ClientSession, budget: int) -> None:
         for hull in eligible[:budget]
     ]
     await call_tool(session, "submit_inspection_plan", {"items": items})
+
+
+#: The ``stub_agent`` method: the stub with the track-matching resolver.
+STUB_AGENT = AgentSetup(stub_agent)
