@@ -378,6 +378,11 @@ class SimulatedWorld:
         """The day hull ``imo`` entered (0 for the day-0 fleet)."""
         return self._entry_day[imo]
 
+    def entry_days(self) -> dict[str, int]:
+        """The entry day of every hull that has entered so far (0 for the day-0 fleet)."""
+        pending = {hull.imo for _, hull in self._pending}
+        return {imo: day for imo, day in self._entry_day.items() if imo not in pending}
+
     # -- Internals ---------------------------------------------------------
 
     def _require_open(self, day: int, action: str) -> None:

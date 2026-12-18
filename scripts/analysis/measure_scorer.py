@@ -46,6 +46,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
 from shifting_hulls import metrics as run_metrics
+from shifting_hulls.experiment import run_system
 from shifting_hulls.features import FEATURE_NAMES, MODEL_FEATURES
 from shifting_hulls.scorer import (
     LabelledRow,
@@ -57,8 +58,8 @@ from shifting_hulls.scorer import (
     train_frozen_scorer,
     train_scorer,
 )
-from shifting_hulls.simulator_config import DEV_SEEDS, SimulatorConfig, load_config
-from shifting_hulls.simulator_loop import StreamRun, run_streams
+from shifting_hulls.simulator_config import DEV_SEEDS, load_config
+from shifting_hulls.simulator_loop import StreamRun
 from shifting_hulls.stream_system import StreamSystem, rank_by_churn_features
 
 #: The scorer's features without the AIS ship type, which alone separates the
@@ -82,16 +83,6 @@ class SeedRuns:
 
 def primary_metric(run: StreamRun, budget: int) -> float:
     return run_metrics.primary_metric([c.catches for c in run.day_counts], budget)
-
-
-def run_system(
-    seed: int, config: SimulatorConfig, days: int, method: str, **kwargs: object
-) -> tuple[StreamSystem, StreamRun]:
-    system = StreamSystem(
-        method, seed, config.inspection_budget, config.clean_cooldown_days, **kwargs  # type: ignore[arg-type]
-    )
-    run = run_streams(seed, config, days, system, system.decide)
-    return system, run
 
 
 def population_auc(
