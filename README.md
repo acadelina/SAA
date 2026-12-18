@@ -174,6 +174,23 @@ Measure the LLM resolver against the track-matching baseline (E13, about 10 minu
 ```
 It builds identity records from one simulated day's published AIS (one per IMO and MMSI, IMO removed), pairs two identities of one hull against two different hulls (half of them with the same ship type) and prints precision, recall, F1 and a calibration table with the expected calibration error. Replies that are not a verdict count as "different hulls" in F1, are counted separately, and are left out of the calibration table and its error. In this simulator a hull keeps its name and flag when it changes MMSI, so names decide most pairs.
 
+### Running experiments
+
+`scripts/analysis/run_experiment.py` runs every combination of `--methods`, `--seeds` and `--strengths` (a strength s sets `text_signal = coupling_signal = s`) for `--days` days (default 30), in process through `StreamSystem` as `measure_scorer.py` does, with `--messages` AIS messages per hull-day (default 2). The scorer, `stub_agent` and `agent` methods need a scorer: `--model models/scorer-dev.txt` loads the frozen one (trained on every development seed, so it runs only on the evaluation seeds), and `--train-seeds 1001-1004` trains one in process on those development seeds the way `measure_scorer.py` does, so a method can run on the held-out development seed 1005. The `agent` method reads its LLM settings from the environment, as in the section above.
+```sh
+.venv/bin/python -I scripts/analysis/run_experiment.py --methods stub_agent,scorer \
+    --seeds 2001-2010 --strengths 0.5 --model models/scorer-dev.txt --out results/e14
+.venv/bin/python -I scripts/analysis/run_experiment.py --methods agent,scorer \
+    --seeds 1005 --strengths 1 --train-seeds 1001-1004 --out results/e15 -v
+```
+Each run writes one JSON file, `results/<name>/<method>_s<s>_seed<seed>.json`: the config, seed, method, strength, scorer version, the agent's model and prompt versions, and per day the catches, the executed plan, the scorer's eligible top-K, and for agent methods the fallback, its cause, the seconds and the tool calls; plus the entry day of every caught hull and of every replacement with its caught day (hidden truth, for the evaluation only). An `agent` run also records its LLM settings (never the API key). A run whose file exists is skipped, so an interrupted experiment resumes by running the same command again; delete a file to rerun it. The first call also writes `results/<name>/settings.json` (config, days, messages, scorer version, agent and LLM settings, timeout), and a later call with different settings refuses to run into that directory. `results/` is not committed. `-v` logs each day and each model turn. `python -I` is for the main checkout; from a git worktree, run with `PYTHONPATH=src` and without `-I`.
+
+Summarize a results directory, and the paired gain G(s) of a treatment over a comparator:
+```sh
+.venv/bin/python -I scripts/analysis/analyze_experiment.py results/e15 --treatment agent --comparator scorer
+```
+Per method and strength it prints P (mean and SD over seeds), precision, wasted inspections, skipped days, the outside top-K share, new-hull yield, replacements caught within 10 days, the Kaplan-Meier median catch time and the share caught on their entry day, and for agent methods the fallback rate (skipped days excluded), the median seconds per day and the tool calls per day. Then G(s), paired on seeds (the runs of a seed must match in days, budget, config and scorer version), over all days, over valid plans only for an agent treatment (the agent's own-plan days, the comparator on the same days), and over spec 4.4's days 1 to 10 (the first 10 simulated days, days 0 to 9 in the code): mean, paired t-interval, bootstrap interval and the seed-level differences. The plan's pass rule is printed only for `--treatment agent --comparator scorer` on the 10 evaluation seeds at s = 1, and reads "agent failure" when the fallback rate there is above 10%. The definitions are in the script's docstring and D34.
+
 ### Local LLM (vLLM)
 
 The resolver and the decision agent share one LLM, served by vLLM (Section 4 of the plan). The plan assumes a local GPU (its risk table falls back to the 8B model if that GPU is too slow for 14B). One team laptop has a 12 GB GPU (RTX 5070 Ti) that runs `qwen/qwen3-8b` through LM Studio; whether it can serve a 14B candidate under vLLM has not been tested. Where no suitable GPU is available, vLLM runs on a rented GPU pod; the CPU-only figures further down come from a different laptop with no GPU. The steps below assume a pod; the same container image and env vars apply if you run it on a local GPU instead.

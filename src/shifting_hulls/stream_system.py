@@ -25,11 +25,16 @@ outcomes and the AIS sightings of the last ``liveness_days`` days. Methods:
   keep each day's :class:`~shifting_hulls.agent.AgentResult` (``agent_results``).
 
 Every decision keeps the features it was made from (``features_by_day``), so
-the system's own outcomes can be turned into training labels afterwards.
+the system's own outcomes can be turned into training labels afterwards. For
+the experiment harness (``scripts/analysis/run_experiment.py``) it also keeps
+the scorer's eligible top-K of each day for the methods in
+:data:`SCORER_METHODS` (``top_k_by_day``, for the outside top-K share) and an
+agent's wall-clock seconds per day (``agent_seconds``).
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping, Sequence
 
 from shifting_hulls.agent import (
@@ -54,6 +59,8 @@ AGENT_METHODS: dict[str, AgentSetup | None] = {
     "agent": None,
 }
 METHODS = ("churn_rule", "random", "scorer", *AGENT_METHODS)
+#: Methods that plan from the scorer's ranking and so need a scorer.
+SCORER_METHODS = ("scorer", *AGENT_METHODS)
 
 
 def rank_by_churn_features(features: Features) -> list[RankedHull]:
@@ -80,7 +87,7 @@ class StreamSystem:
     ) -> None:
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, got {method!r}")
-        if method == "scorer" or method in AGENT_METHODS:
+        if method in SCORER_METHODS:
             if scorer is None:
                 raise ValueError(f"the {method} method needs a trained scorer")
             scorer.check_unseen(seed)
@@ -103,6 +110,8 @@ class StreamSystem:
         self.features_by_day: dict[int, Features] = {}
         self.eligible_by_day: dict[int, tuple[str, ...]] = {}
         self.agent_results: dict[int, AgentResult] = {}
+        self.agent_seconds: dict[int, float] = {}
+        self.top_k_by_day: dict[int, tuple[str, ...]] = {}
         self.fallbacks = 0
         self._rng = derive_rng(seed, "random-picker", 0)
 
@@ -142,22 +151,29 @@ class StreamSystem:
         self.features_by_day[day] = view.features
         eligible = view.eligible
         self.eligible_by_day[day] = tuple(eligible)
+        # The ranking's eligible top-K: the plan of the churn rule and the
+        # scorer, and, kept for the methods that rank by the scorer, the
+        # reference of the outside top-K share.
+        top_k: tuple[str, ...] = ()
+        if self.method != "random":
+            top_k = eligible_top_k(day, view.ranked_imos, budget=self.budget, ledger=view.ledger)
+        if self.method in SCORER_METHODS:
+            self.top_k_by_day[day] = top_k
         if self.agent is not None:
+            start = time.perf_counter()
             result = run_agent_day(
                 view,
                 self.agent.agent,
                 self.agent.resolve,
                 timeout_seconds=self.agent_timeout_seconds,
             )
+            self.agent_seconds[day] = time.perf_counter() - start
             self.agent_results[day] = result
             decision = result.decision
         elif self.method == "random":
             decision = view.decide(pick_random(eligible, self.budget, self._rng))
         else:
-            proposed = eligible_top_k(
-                day, view.ranked_imos, budget=self.budget, ledger=view.ledger
-            )
-            decision = view.decide(proposed)
+            decision = view.decide(top_k)
         if len(decision.hulls) < self.budget:
             return None
         plan_id = plan_id_for(day, self.method)

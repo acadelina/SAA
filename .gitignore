@@ -37,6 +37,9 @@ raw_exports/
 # Local working directory for the backtest: cohort cache and raw API responses
 work/
 
+# Experiment result files (scripts/analysis/run_experiment.py)
+results/
+
 # Model files
 models/
 *.gguf
