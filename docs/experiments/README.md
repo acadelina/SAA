@@ -13,7 +13,7 @@ One place for what we ran, what it was meant to answer, and what it showed. The 
 
 ## Registry
 
-Rows before E16 were run before hull adaptation existed (D35); reproduce them with a config that sets `adaptation_enabled: false`.
+Every row except E16 was run without hull adaptation (D35): the rows registered before it, and E13 to E15 and E17, whose branches (#23, #25) did not have it. Reproduce them with a config that sets `adaptation_enabled: false`.
 
 | ID | Question | Design | Code | Status | Outcome |
 |---|---|---|---|---|---|

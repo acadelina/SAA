@@ -49,7 +49,7 @@ Every number the Milestone 2 plan relies on, with where it came from and what li
 
 ## Risk scorer on the simulator (E10, our own measurement)
 
-The simulator figures in this log before the hull adaptation section (E7, E8, E10 to E12, and the simulator rows of the design checks) were measured before adaptation existed (D35); reproduce them with `adaptation_enabled: false`.
+Every simulator figure in this log except the hull adaptation section (E16) was measured without adaptation (D35): E7, E8, E10 to E15, E17 and the simulator rows of the design checks. Reproduce them with `adaptation_enabled: false`.
 
 Development seeds 1001 to 1005, 30 days, default strength (`text_signal` = `coupling_signal` = 0.5), K = 20, N = 1000, in process (`python -I scripts/analysis/measure_scorer.py`, commit `d779aad`, the merge of #13's final stream; the same tree was first committed as `5942ea4`, reworded before publishing). Fast setting: 2 AIS messages per hull-day instead of 20 (the features use AIS only for identities, presence, ship type and silences). Each seed's scorer is trained on the other four seeds' selective labels of days 0 to 14 (churn-rule and random runs), then runs that seed for 30 days. Values are the mean over the 5 seeds with the SD between seeds. Compare with the pilot figures above (12.5, 9.4, 1.0 per day; AUC 0.84, implied 0.89): those come from one top-20 list on a fresh real cohort, these from 30 days of removal and replacement on the uncalibrated simulator (E5 still open), so only the ordering and the rough range compare.
 
