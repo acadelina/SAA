@@ -18,19 +18,17 @@ The plan's risk table lists "component finishes late" as the main schedule risk.
 
 ## Open pull requests
 
-| PR | Branch | Base | Closes | State |
+| PR | Branch | Closes | What | State |
 |---|---|---|---|---|
-| #26 | `feature/agent-tools-mcp` | main | #22 | In review |
-| #27 | `feature/llm-agent-resolver` | `feature/agent-tools-mcp` | #23 | In review |
-| #28 | `feature/hull-adaptation` | main | #24 | In review |
-| #29 | `feature/experiment-harness` | `feature/llm-agent-resolver` | #25 | In review |
-| #21 | Instructor feedback on Milestone 2 | - | - | Answered by `docs/align-evaluation-criteria` (merged); the PR itself stays with the instructor |
+| #26 | `feature/agent-tools-mcp` | #22, #23, #25 | MCP tool server and stub agent; LLM agent and resolver (reviewed as #27); metrics, runner and analyzer (reviewed as #29) | In review |
+| #28 | `feature/hull-adaptation` | #24 | Hull adaptation (drift) | In review |
+| #21 | Instructor feedback on Milestone 2 | - | Answered by `docs/align-evaluation-criteria` (merged); the PR itself stays with the instructor | Open |
 
 ## Open issues
 
 | Issue | What | Milestone |
 |---|---|---|
-| #22 to #25 | The four PRs above | Closed by their PRs |
+| #22 to #25 | The work in #26 and #28 | Closed when they merge |
 | #30 | Scenario settings and runs: load, late data, model server down, prompt injection | Week 6 |
 | #31 | Choose the LLM, freeze the prompts, check the resolver on real AIS | Week 5 |
 | #32 | Run the main experiment E6 and the drift comparison, and write up the results | Week 6 |
@@ -40,10 +38,7 @@ The plan's risk table lists "component finishes late" as the main schedule risk.
 
 ## Merge order
 
-1. #26, then #27, then #29 (a stack: each PR is based on the one before; after a merge, retarget the next one to `main`).
-2. #28 is independent of that stack.
-
-Whichever of #28 and #29 merges second resolves small conflicts in the experiment registry, the evidence log and the decision log (keep both sides' rows and decisions).
+#26 and #28 both target `main` and are independent. Whichever merges second resolves small conflicts in the experiment registry, the evidence log and the decision log (keep both sides' rows and decisions).
 
 ## Log
 
