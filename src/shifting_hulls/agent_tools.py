@@ -236,16 +236,24 @@ def _json_number(value: float) -> float | None:
     return None if math.isnan(value) else round(value, 3)
 
 
-def shortlist(view: DayView, m: int = DEFAULT_SHORTLIST) -> dict[str, Any]:
+def shortlist(
+    view: DayView, m: int = DEFAULT_SHORTLIST, eligible_only: bool = False
+) -> dict[str, Any]:
     """The top ``m`` hulls by risk score (``m`` clamped to 1..N), riskiest first.
 
-    Each entry has the score, whether the hull may be inspected today (and if
-    not, why) and all its features, the agent-only ones included.
+    Each entry has its rank among all known hulls, the score, whether the hull
+    may be inspected today (and if not, why) and all its features, the
+    agent-only ones included. With ``eligible_only``, only hulls that may be
+    inspected today are listed: after a few days the top of the ranking is
+    mostly caught hulls, which have left the fleet.
     """
     known = len(view.ranking)
     m = max(1, min(m, known))
+    ranked = list(enumerate(view.ranking, start=1))
+    if eligible_only:
+        ranked = [(r, hull) for r, hull in ranked if view.ledger.is_eligible(hull.imo, view.day)]
     hulls = []
-    for rank, hull in enumerate(view.ranking[:m], start=1):
+    for rank, hull in ranked[:m]:
         blocked = view.ledger.blocked_reason(hull.imo, view.day)
         hulls.append(
             {

@@ -90,6 +90,19 @@ Review of E11 found the remaining 0.31 is the three all-time event counts: a you
 | Population AUC with listing events as extra positive labels | 0.839 | E12 | As E10 | Far below 0.968, now that the listing count is not a feature; they stay off (D28) |
 | Feature build and scoring of one day, in process | 176 ms median (max 343 ms) for 2,937 known hulls | E12 | As E10 | Same machine. From PostgreSQL 336 to 394 ms for 1,000 hulls (E10 row above; the AIS-only feature set reads the same tables) |
 
+## LLM resolver and agent on the simulator (E13 and a smoke run, our own measurement)
+
+`qwen/qwen3-8b` (Q4_K_M) in LM Studio on laptop B (RTX 5070 Ti Laptop GPU, 12 GB), reasoning on, temperature 0.6, prompts `resolver-v1` and `agent-v1`. A development model and a development measurement, not the plan's candidate (Qwen3-14B or Ministral 3 14B).
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Track-matching baseline on labelled identity pairs | Precision 0.682, recall 1.000, F1 0.811, ECE 0.113 | E13 | 30 pairs (15 same hull, 15 different) from one day of seed 1001, IMO removed from the records; `scripts/analysis/measure_resolver.py` | It never reads names: every same-type pair with a possible hand-over is called one hull at confidence 0.6 |
+| LLM resolver on the same pairs | Precision 0.812, recall 0.867, F1 0.839, ECE 0.145 | E13 | Same pairs, `llm_resolve`; all 30 replies parsed | 30 pairs only. Overconfident: 19 verdicts at 0.9 or above right 89.5% of the time, 6 at 0.8 to 0.9 right 50%. A simulated hull keeps its name across MMSIs, so this is mostly a name comparison |
+| LLM resolver latency | 16.8 s per pair (505 s for 30) | E13 | Wall time of `llm_resolve`, one request at a time | Reasoning on; most of it is reasoning tokens |
+| LLM agent, one day, in process | 51 to 68 s per day, 25 to 55 s per model turn, 2 tool calls (`get_shortlist`, `submit_inspection_plan`), no fallback, 3 of 3 days | Smoke run | Evaluation seed 2001 (the development scorer cannot run on development seeds), days 0 to 2, 2 AIS messages per hull-day, s = 0.5, `models/scorer-dev.txt`, `StreamSystem("agent")`; per-turn latency from the agent's INFO log of each model turn | A smoke check, not a result: the plans equalled the scorer's top-K on all 3 days (20 of 20), and the agent never used the timeline, events or resolver tools. It ran on an evaluation seed: `agent-v1`'s wording and `get_shortlist`'s `eligible_only` argument were changed after it, so seed 2001 days 0-2 shaped `agent-v1` (D32). The replacement smoke check is E15 on development seed 1005 with a scorer trained on 1001-1004; whether 2001 stays in E6 is a team decision. The per-turn figure sets the agent deadline (D32) |
+| Prompt size of one agent day | About 1,700 tokens before the shortlist, 9,700 after a shortlist of 40 eligible hulls; 26,000 when the model fetched a second, longer shortlist | Smoke run | Token counts reported by the server | At LM Studio's default 8,192-token context the first request after the shortlist fails (9,613 tokens), and the day falls back; load the model with 32k |
+| Reasoning before a tool call | 1,500 to 3,600 completion tokens per turn | Smoke run | Same | Why `VLLM_MAX_TOKENS` defaults to 8192 |
+
 ## Simulator design checks (our own computation, not data)
 
 These come from `scripts/analysis/check_simulator_design.py`, which is in the repo and reproducible, except the two AIS gap rows, which come from the simulator itself through `tests/test_simulator_noise.py`.

@@ -10,11 +10,15 @@ or submitted an invalid plan), the decision is the plan validator's fallback,
 the scorer's eligible top-K, and ``error`` says why (plan Section 3.3: a plan
 is always delivered). A valid submission stands even if the agent fails
 afterwards; ``error`` still reports the failure. The deadline can only stop an
-agent that awaits, so an agent calls its model with an async client.
+agent that awaits, so an agent calls its model with an async client, and the
+server runs the resolver in a worker thread.
 
 :func:`stub_agent` is the plan's Week 4 stub: it reads the shortlist and
 submits the scorer's top K eligible hulls, on exactly the path the real
-agent's plan takes. Its plans therefore equal the scorer's.
+agent's plan takes. Its plans therefore equal the scorer's. The LLM agent is
+``shifting_hulls.llm_agent``. An :class:`AgentSetup` is what an agent method
+needs to run: the agent, the resolver behind its ``resolve_identity`` tool,
+and what to record with each day's plan (the model and prompt versions).
 
 **What this module may know.** Only what the tools return.
 """
@@ -23,8 +27,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from mcp import ClientSession
@@ -41,12 +45,26 @@ logger = logging.getLogger(__name__)
 #: A decision agent: works through the tools on ``session`` to plan ``budget`` hulls.
 Agent = Callable[[ClientSession, int], Awaitable[None]]
 
-#: The wall-clock seconds one agent day may take before it is stopped and falls back.
-DEFAULT_TIMEOUT_SECONDS = 300.0
+#: The wall-clock seconds one agent day may take before it is stopped and falls
+#: back (D32). At the 25 to 55 s per model turn measured with qwen3-8b in the
+#: smoke run (``docs/evidence_log.md``), 600 s holds about 11 to 24 single-call
+#: turns. Async model requests and resolver requests still running at the
+#: deadline are cancelled or abandoned, so the day ends on time.
+DEFAULT_TIMEOUT_SECONDS = 600.0
 
 
 class ToolCallError(RuntimeError):
     """A tool call came back as an error result."""
+
+
+@dataclass(frozen=True)
+class AgentSetup:
+    """An agent method: the agent, its resolver, and what to record about them."""
+
+    agent: Agent
+    resolve: Resolve = track_match
+    #: Stored with each day's plan (``plans.detail``): model id and prompt versions.
+    plan_detail: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -133,3 +151,7 @@ async def stub_agent(session: ClientSession, budget: int) -> None:
         for hull in eligible[:budget]
     ]
     await call_tool(session, "submit_inspection_plan", {"items": items})
+
+
+#: The ``stub_agent`` method: the stub with the track-matching resolver.
+STUB_AGENT = AgentSetup(stub_agent)

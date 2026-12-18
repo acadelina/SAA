@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from functools import cache
@@ -13,7 +15,7 @@ import pytest
 from mcp import ClientSession
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from shifting_hulls.agent import AgentResult, call_tool, run_agent_day, stub_agent
+from shifting_hulls.agent import AgentResult, AgentSetup, call_tool, run_agent_day, stub_agent
 from shifting_hulls.agent_tools import (
     DayView,
     ToolArgumentError,
@@ -114,6 +116,17 @@ def test_shortlist_clamps_m_and_flags_eligibility_with_all_features() -> None:
     # NaN (no event yet) is null in JSON.
     assert result["hulls"][-1]["features"]["days_since_last_event"] is None
     assert len(shortlist(view, 0)["hulls"]) == 1
+
+
+def test_an_eligible_only_shortlist_skips_blocked_hulls_and_keeps_their_ranks() -> None:
+    view = make_view()
+    result = shortlist(view, 2, eligible_only=True)
+    eligible = [imo for imo in view.ranked_imos if imo in view.eligible]
+    assert [h["imo"] for h in result["hulls"]] == eligible[:2]
+    assert all(h["eligible"] for h in result["hulls"])
+    assert [h["rank"] for h in result["hulls"]] == [
+        view.ranked_imos.index(imo) + 1 for imo in eligible[:2]
+    ]
 
 
 def test_timeline_lists_every_identity_and_the_silent_days() -> None:
@@ -327,6 +340,27 @@ def test_a_valid_submission_stands_when_the_agent_fails_afterwards() -> None:
     assert result.error == "the agent failed: RuntimeError: lost the connection"
 
 
+def test_a_blocking_resolver_cannot_hold_the_day_past_its_deadline() -> None:
+    release = threading.Event()
+
+    def slow_resolve(records: Any) -> dict[str, Any]:
+        release.wait(10)  # a sync model request that hangs
+        return {"same_hull": True, "confidence": 1.0, "reason": "too late"}
+
+    async def agent(session: ClientSession, budget: int) -> None:
+        timeline = await call_tool(session, "get_timeline", {"imo": "9000001"})
+        await call_tool(session, "resolve_identity", {"records": timeline["identities"][:2]})
+
+    start = time.perf_counter()
+    try:
+        result = run_agent_day(make_view(), agent, slow_resolve, timeout_seconds=0.2)
+    finally:
+        release.set()
+    assert time.perf_counter() - start < 2
+    assert result.error == "the agent failed: timed out after 0.2 s"
+    assert result.decision.fell_back and result.decision.hulls == ("9000001", "9000002")
+
+
 # -- StreamSystem ---------------------------------------------------------------
 
 SMALL = SimulatorConfig(
@@ -373,4 +407,4 @@ def test_agent_methods_need_a_scorer_and_only_they_take_an_agent() -> None:
     with pytest.raises(ValueError, match="needs a trained scorer"):
         StreamSystem("stub_agent", 1001, 5, 7)
     with pytest.raises(ValueError, match="does not use an agent"):
-        StreamSystem("churn_rule", 1001, 5, 7, agent=stub_agent)
+        StreamSystem("churn_rule", 1001, 5, 7, agent=AgentSetup(stub_agent))

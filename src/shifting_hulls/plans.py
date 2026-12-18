@@ -185,8 +185,9 @@ def write_decision(
     that day. ``scores`` gives each hull's score under the ranking the items
     came from, and ``score_label`` says what that score is. ``reasons`` are an
     agent's reasons by IMO, written for an accepted plan's items. ``detail``
-    (e.g. an agent's error) is added to the ``detail`` of the plan stored
-    under ``method``, the accepted or the rejected one.
+    (an agent's error, the LLM agent's model and prompt versions) is added to
+    the ``detail`` of the plan stored under ``method``, the accepted or the
+    rejected one.
     """
     items = [RankedHull(imo=imo, score=scores.get(imo, 0.0)) for imo in decision.hulls]
     if not decision.fell_back:
@@ -196,7 +197,7 @@ def write_decision(
             method,
             budget,
             items,
-            detail=detail,
+            detail=detail or None,
             score_label=score_label,
             reasons=reasons,
         )
