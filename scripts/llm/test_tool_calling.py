@@ -50,6 +50,8 @@ from typing import Any
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
+from shifting_hulls.llm import parse_positive_seconds
+
 # ``python -I`` leaves this script's own folder off sys.path; put it back so
 # the token budget is read the same way as in check_vllm.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -121,15 +123,7 @@ class StepFailed(Exception):
 
 def parse_timeout(raw: str | None) -> float:
     """The per-request timeout from VLLM_CHECK_TIMEOUT; ValueError unless it is positive."""
-    if raw is None or not raw.strip():
-        return DEFAULT_TIMEOUT_SECONDS
-    try:
-        value = float(raw)
-    except ValueError:
-        raise ValueError(f"VLLM_CHECK_TIMEOUT must be a number of seconds, got {raw!r}") from None
-    if not value > 0:
-        raise ValueError(f"VLLM_CHECK_TIMEOUT must be more than 0 seconds, got {raw!r}")
-    return value
+    return parse_positive_seconds("VLLM_CHECK_TIMEOUT", raw, DEFAULT_TIMEOUT_SECONDS)
 
 
 def check_served_model(response: Any, requested: str, step: int) -> None:
