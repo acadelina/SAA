@@ -49,6 +49,8 @@ Every number the Milestone 2 plan relies on, with where it came from and what li
 
 ## Risk scorer on the simulator (E10, our own measurement)
 
+Every simulator figure in this log except the hull adaptation section (E16) was measured without adaptation (D35): E7, E8, E10 to E15, E17 and the simulator rows of the design checks. Reproduce them with `adaptation_enabled: false`.
+
 Development seeds 1001 to 1005, 30 days, default strength (`text_signal` = `coupling_signal` = 0.5), K = 20, N = 1000, in process (`python -I scripts/analysis/measure_scorer.py`, commit `d779aad`, the merge of #13's final stream; the same tree was first committed as `5942ea4`, reworded before publishing). Fast setting: 2 AIS messages per hull-day instead of 20 (the features use AIS only for identities, presence, ship type and silences). Each seed's scorer is trained on the other four seeds' selective labels of days 0 to 14 (churn-rule and random runs), then runs that seed for 30 days. Values are the mean over the 5 seeds with the SD between seeds. Compare with the pilot figures above (12.5, 9.4, 1.0 per day; AUC 0.84, implied 0.89): those come from one top-20 list on a fresh real cohort, these from 30 days of removal and replacement on the uncalibrated simulator (E5 still open), so only the ordering and the rough range compare.
 
 | Claim | Value | Source | How it was measured | Caveat |
@@ -137,6 +139,18 @@ No compliance rate has been measured in this project: the pilot and the backtest
 | Same probes at s = 0.5 | 1.53, 0.77, 1.50 and 1.44 | Same | Same | Counts carry no signal; the lift is the timing of events around identity changes, entry hand-overs included |
 | Same probes at s = 1 | 2.63, 0.88, 4.43 and 4.37 | Same | Same | Same |
 | Arrival probe on a stream that wrongly records an event when a shadow replacement enters, s = 0 | 5.55 | Same | Same | Shows the probe would see a compliance newcomer leak |
+
+## Hull adaptation on the simulator (E16, our own measurement)
+
+Development seeds 1001 to 1005, 30 days, default config (adaptation parameters of `simulation_rules.md` 3.2), K = 20, N = 1000, in process, 2 AIS messages per hull-day, adaptation on and off on the same seed (`python -I scripts/analysis/measure_adaptation.py`, commit `43c6c90`). Descriptive; no parameter was tuned.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| P, churn rule, adaptation off / on | 3.567 (SD 0.473) / 2.880 (SD 0.268) | E16 | Top-K by distinct MMSIs among eligible hulls, through the validator | Lower on every seed: paired on - off -0.933, -1.000, -0.833, -0.533, -0.133 (mean -0.687) |
+| P, random picker, adaptation off / on | 1.013 (SD 0.179) / 1.060 (SD 0.159) | E16 | Random picker through the validator | Paired +0.100, +0.067, 0, 0, +0.067 (mean +0.047): no drift for a label-blind picker, as expected |
+| Churn-rule precision, days 5 to 9 and from day 10, off / on | 0.20 to 0.27 / 0.12 to 0.22 per day; 0.089 / 0.063 mean from day 10 | E16 | Catches / K by day, mean over seeds | Spec 3.1.1's prediction (precision falls measurably by day 10) holds. Most of the decline over a run happens in both arms, because the high-churn day-0 hulls are caught first |
+| Adapted share of the active shadow fleet on day 5 | 0.52 under the churn rule, 0.33 under the random picker | E16 | Hidden `DayCounts.adapted_hulls / active_shadow_count`, mean over seeds | Spec 3.2 predicted about half by day 5; the random picker catches less, so fewer days trigger adaptation |
+| Day the 80% cap is reached | Day 12 under the churn rule; about 0.78 from day 15 and 0.80 from day 25 under the random picker | E16 | Same | Spec 3.2 predicted the cap around day 8 |
 
 ## Time split backtest of the churn signal (real data, our own measurement)
 

@@ -1,10 +1,11 @@
-"""The simulator's hidden world: inspections, catches, replacement, turnover and cooldown.
+"""The simulator's hidden world: inspections, catches, replacement, turnover, cooldown, adaptation.
 
-Implements ``docs/specs/simulation_rules.md`` Section 1 on top of the fleet
+Implements ``docs/specs/simulation_rules.md`` Sections 1 and 3 on top of the fleet
 (``simulator_fleet``), warm-start history (``simulator_history``) and AIS
 (``simulator_ais``) generators. One simulated day ``d`` runs in this order:
 
-1. ``start_day(d)``: newcomers due by day ``d`` enter the fleet. Their
+1. ``start_day(d)``: newcomers due by day ``d`` enter the fleet. A shadow
+   newcomer may enter adapted, with thinned history (Section 3). Their
    warm-start history is returned, dated before the start of day ``d``, so
    it can be published before the decision (Section 1.2). The day's
    start-of-day counts are recorded.
@@ -18,10 +19,26 @@ Implements ``docs/specs/simulation_rules.md`` Section 1 on top of the fleet
    hulls caught today, which are still at sea until the end of the day.
    ``identity_changes(d)`` then lists the day's MMSI hand-overs, which the
    compliance stream (``simulator_compliance``) couples its events to.
-5. ``end_day(d)``: caught hulls leave the fleet for good. One shadow
+5. ``end_day(d)``: caught hulls leave the fleet for good. If any hull was
+   caught, the uncaught shadow hulls may adapt (Section 3). One shadow
    replacement per catch, and one new clean hull per clean hull that left,
    are scheduled to enter before the decision on day
    ``d + replacement_delay_days``.
+
+**Adaptation** (Section 3, D35, proposed) is the drift. After a day with a
+catch, each uncaught shadow hull that has not adapted yet adapts with
+``adapt_prob``, from a stream keyed on the seed, the day and the hull, and
+shows it from day ``d + adapt_delay_days`` for the rest of the run: its
+daily probability of an AIS gap is multiplied by ``adapt_gap_multiplier``
+(``simulator_ais``). Its identity history was published when it entered
+and cannot be taken back, so the shorter visible history applies where
+history is still to be published: a shadow newcomer enters adapted with the adapted
+share of the shadow fleet it joins, publishes each prior identity with
+probability ``adapt_visible_history_multiplier``, and has the doubled gap
+probability from entry. At most ``adapt_max_fraction`` of the day's active
+shadow fleet (S under the default replacement delay) are adapted at once; a
+caught adapted hull frees its place. The running system is never told who
+adapted; only ``DayCounts.adapted_hulls`` records it, for the evaluation.
 
 **Why clean hulls turn over too** (Section 1.2 as changed on 13 Dec 2026,
 proposed). If only shadow hulls entered mid-run, every newcomer would be a
@@ -52,6 +69,7 @@ gone; see ``inspect``.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -77,7 +95,9 @@ class DayCounts:
     hulls that left with them (matched turnover), and ``inspected_retired``
     the inspections spent on clean hulls that had already left. These counts
     use the hidden labels, so they belong to the evaluation, never to the
-    running system.
+    running system. ``adapted_hulls`` is the number of hulls in service that
+    show adapted behaviour on the day (Section 3), out of
+    ``active_shadow_count``.
     """
 
     day: int
@@ -88,6 +108,7 @@ class DayCounts:
     catches: int = 0
     clean_retired: int = 0
     inspected_retired: int = 0
+    adapted_hulls: int = 0
 
 
 @dataclass(frozen=True)
@@ -203,6 +224,8 @@ class SimulatedWorld:
 
         entering = [hull for entry, hull in self._pending if entry <= day]
         self._pending = [(entry, hull) for entry, hull in self._pending if entry > day]
+        if self.config.adaptation_enabled:
+            self._adapt_newcomers(day, entering)
         # Newcomers are scheduled shadow first; admit them in an order that
         # does not depend on the label.
         derive_rng(self.seed, "entry-order", day).shuffle(entering)
@@ -229,6 +252,7 @@ class SimulatedWorld:
                 active_shadow_count=sum(hull.is_shadow for hull in in_service),
                 eligible_hulls=len(eligible),
                 eligible_shadow_hulls=sum(hull.is_shadow for hull in eligible),
+                adapted_hulls=sum(hull.adapted_on(day) for hull in in_service),
             )
         )
         return history
@@ -324,6 +348,8 @@ class SimulatedWorld:
         entry = day + self.config.replacement_delay_days
         if self._caught_today:
             self._remove(self._caught_today)
+            if self.config.adaptation_enabled:
+                self._adapt_after_catch(day)
             self._schedule_newcomers(len(self._caught_today), entry, is_shadow=True)
         if self._retired_today:
             self._schedule_newcomers(self._retired_today, entry, is_shadow=False)
@@ -335,7 +361,8 @@ class SimulatedWorld:
         counts = self._counts[-1]
         logger.info(
             "day %d: eligible_hulls=%d eligible_shadow_hulls=%d "
-            "active_shadow_count=%d catches=%d clean_retired=%d inspected_retired=%d",
+            "active_shadow_count=%d catches=%d clean_retired=%d inspected_retired=%d "
+            "adapted_hulls=%d",
             counts.day,
             counts.eligible_hulls,
             counts.eligible_shadow_hulls,
@@ -343,6 +370,7 @@ class SimulatedWorld:
             counts.catches,
             counts.clean_retired,
             counts.inspected_retired,
+            counts.adapted_hulls,
         )
         return counts
 
@@ -452,6 +480,74 @@ class SimulatedWorld:
         self._remove(retirees)
         self._retired_today = len(retirees)
         return len(retirees)
+
+    def _adaptation_room(self, active_shadow: int) -> int:
+        """How many more hulls may adapt before the cap (Section 3.1).
+
+        The cap is ``adapt_max_fraction`` of ``active_shadow``, the day's
+        active shadow fleet: the shadow hulls in service at the start of the
+        day (``DayCounts.active_shadow_count``). That is S under the default
+        one-day replacement delay and fewer while replacements are pending
+        under a longer one (Section 1.2). Hulls in service that have adapted
+        count against the cap, including those whose change shows only from
+        a later day; a caught hull has left, so it frees its place.
+        """
+        cap = math.floor(self.config.adapt_max_fraction * active_shadow)
+        adapted = sum(
+            self._hulls[imo].adapted_from_day is not None for imo in self._in_service
+        )
+        return max(0, cap - adapted)
+
+    def _adapt_after_catch(self, day: int) -> None:
+        """After a catch on ``day``, let the uncaught shadow hulls adapt (Section 3.1).
+
+        Called once the day's caught hulls have left. Each candidate draws
+        from a stream keyed on the seed, the day and its IMO, so a hull's
+        draw does not depend on which other hulls are candidates. Candidates
+        go in IMO order, so which ones adapt once the cap is reached is
+        deterministic.
+        """
+        candidates = sorted(
+            imo
+            for imo in self._in_service
+            if self._hulls[imo].is_shadow and self._hulls[imo].adapted_from_day is None
+        )
+        room = self._adaptation_room(self._counts[-1].active_shadow_count)
+        shows_from = day + self.config.adapt_delay_days
+        for imo in candidates:
+            if room == 0:
+                break
+            if derive_rng(self.seed, "adaptation", day, imo).random() < self.config.adapt_prob:
+                self._hulls[imo].adapted_from_day = shows_from
+                room -= 1
+
+    def _adapt_newcomers(self, day: int, entering: Sequence[Hull]) -> None:
+        """Let shadow newcomers enter adapted, with thinned history (Section 3, D35).
+
+        A newcomer's history is published at entry, which is the one moment
+        it can still be shortened. It enters adapted with probability equal
+        to the share of the shadow hulls in service that show adapted
+        behaviour on ``day``, within the cap. An adapted newcomer keeps each
+        prior MMSI with probability ``adapt_visible_history_multiplier`` (its
+        current identity is not a prior one, so it always stays) and shows
+        the doubled gap probability from ``day``. The draws come from a
+        stream keyed on the seed and the newcomer's IMO.
+        """
+        shadow = [self._hulls[imo] for imo in self._in_service if self._hulls[imo].is_shadow]
+        if not shadow:
+            return
+        share = sum(hull.adapted_on(day) for hull in shadow) / len(shadow)
+        # The day's active shadow fleet: the hulls in service and those entering now.
+        room = self._adaptation_room(len(shadow) + sum(h.is_shadow for h in entering))
+        keep = self.config.adapt_visible_history_multiplier
+        for hull in sorted((h for h in entering if h.is_shadow), key=lambda h: h.imo):
+            if room == 0:
+                break
+            rng = derive_rng(self.seed, "adaptation-entry", hull.imo)
+            if rng.random() < share:
+                hull.adapted_from_day = day
+                hull.prior_mmsis = tuple(m for m in hull.prior_mmsis if rng.random() < keep)
+                room -= 1
 
     def _schedule_newcomers(self, count: int, entry_day: int, *, is_shadow: bool) -> None:
         """Mint ``count`` new hulls of one kind that enter on ``entry_day``."""

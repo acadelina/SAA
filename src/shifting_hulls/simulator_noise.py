@@ -173,9 +173,9 @@ def draw_gap_windows(
     ``gap_day_multiplier`` multiplies the hull-day's probability of at least
     one gap (capped at 1) and leaves the count on a gappy day and the gap
     lengths as measured (``draw_gap_count_scaled``). It is 1.0 for every hull
-    today; it is where the adaptation rule's doubling of "the daily
+    except an adapted one, where the adaptation rule's doubling of "the daily
     probability of an AIS-off gap" (simulation_rules.md 3.1,
-    ``ais_off_prob_multiplier``) applies once adaptation is implemented.
+    ``adapt_gap_multiplier``) applies (``simulator_ais.draw_hull_day_gaps``).
     """
     count = draw_gap_count_scaled(rng, mean_per_hull_day, dispersion, gap_day_multiplier)
     lengths: list[float] = []

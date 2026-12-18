@@ -20,8 +20,10 @@ This module builds the day-0 state that the AIS stream (``simulator_ais``)
 reads and mutates one simulated day at a time, and the single shadow hull
 that replaces a caught one (``generate_replacement``). When a replacement
 enters, and everything else about catches and cooldown, is decided by
-``simulator_world``. Hull adaptation and the compliance and
-inspection-result streams are not modelled here.
+``simulator_world``, and so is hull adaptation, which this module only
+stores on the hull (``Hull.adapted_from_day``). The compliance and
+inspection-result streams are generated elsewhere (``simulator_compliance``,
+``simulator_world``).
 """
 
 from __future__ import annotations
@@ -59,6 +61,11 @@ class Hull:
     carried before day 0, oldest first, over an age sampled from
     ``SimulatorConfig``. ``prior_mmsis`` never contains the current or the
     secondary identifier.
+
+    ``adapted_from_day`` is hidden state for the adaptation rule
+    (``simulation_rules.md`` Section 3): ``None`` while the hull has not
+    adapted, otherwise the first day its adapted behaviour shows. Only
+    ``simulator_world`` sets it.
     """
 
     imo: str
@@ -76,6 +83,11 @@ class Hull:
     draft: float
     age_years: float = 0.0
     prior_mmsis: tuple[str, ...] = ()
+    adapted_from_day: int | None = None
+
+    def adapted_on(self, day: int) -> bool:
+        """Whether this hull shows its adapted behaviour on ``day``."""
+        return self.adapted_from_day is not None and self.adapted_from_day <= day
 
 
 @dataclass

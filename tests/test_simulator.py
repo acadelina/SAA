@@ -552,3 +552,36 @@ def test_load_config_rejects_compliance_settings_outside_their_domain(
     path.write_text(yaml.safe_dump(override))
     with pytest.raises(ValueError, match=message):
         load_config(path)
+
+
+def test_adaptation_settings_default_to_the_spec_values() -> None:
+    config = SimulatorConfig()
+    # simulation_rules.md 3.2 and 3.3: on by default, p_adapt 0.20, a 2-day
+    # delay, 30% of history visible, gap probability doubled, 80% cap.
+    assert config.adaptation_enabled is True
+    assert config.adapt_prob == 0.20
+    assert config.adapt_delay_days == 2
+    assert config.adapt_visible_history_multiplier == 0.30
+    assert config.adapt_gap_multiplier == 2.0
+    assert config.adapt_max_fraction == 0.80
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"adaptation_enabled": "on"}, "adaptation_enabled must be true or false"),
+        ({"adapt_prob": 1.5}, "adapt_prob must be between 0.0 and 1.0"),
+        ({"adapt_max_fraction": -0.1}, "adapt_max_fraction must be between 0.0 and 1.0"),
+        ({"adapt_visible_history_multiplier": 2}, "adapt_visible_history_multiplier must be"),
+        ({"adapt_delay_days": 0}, "adapt_delay_days must be at least 1"),
+        ({"adapt_delay_days": 1.5}, "adapt_delay_days must be an integer"),
+        ({"adapt_gap_multiplier": 0.5}, "adapt_gap_multiplier must be between 1.0 and inf"),
+    ],
+)
+def test_load_config_rejects_adaptation_settings_outside_their_domain(
+    tmp_path: Path, override: dict[str, object], message: str
+) -> None:
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(override))
+    with pytest.raises(ValueError, match=message):
+        load_config(path)

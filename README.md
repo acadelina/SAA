@@ -68,7 +68,9 @@ Measure the random baseline on the simulator, with the daily counts the spec ask
 .venv/bin/python -I scripts/analysis/measure_random_baseline.py --streams 10
 .venv/bin/python -I scripts/analysis/measure_random_baseline.py --seeds 1001 --daily
 ```
-It runs the simulator, the random picker and the validator in one process (`shifting_hulls.closed_loop`), with no Redis or database, and should agree with `scripts/analysis/check_simulator_design.py`: about 1.09 catches per day at a 7-day cooldown with matched turnover (1.073 over the 50 development-seed runs above), and 1.12 without it (1.126).
+It runs the simulator, the random picker and the validator in one process (`shifting_hulls.closed_loop`), with no Redis or database, and should agree with `scripts/analysis/check_simulator_design.py`: about 1.09 catches per day at a 7-day cooldown with matched turnover (1.073 over the 50 development-seed runs above), and 1.12 without it (1.126). These figures are from before hull adaptation (E7); reproduce them with `--config` pointing to a config that sets `adaptation_enabled: false`.
+
+Hull adaptation, the drift of `docs/specs/simulation_rules.md` Section 3, is on by default (`adaptation_enabled: true`, proposed in D35). After a day with a catch, each uncaught shadow hull adapts with probability 0.20 and from two days later is twice as likely to go dark on a given day; a shadow newcomer may enter adapted and then shows only about 30% of its prior MMSIs; at most 80% of the active shadow fleet is adapted at once. The running system is never told; the hidden daily counts gain `adapted_hulls` for the evaluation. Set `adaptation_enabled: false` in the config for the "off" arm. The drift is measured on the development seeds, on and off, by `python -I scripts/analysis/measure_adaptation.py` (E16, in process, a few minutes).
 
 ### The three-stream loop
 

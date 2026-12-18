@@ -222,7 +222,10 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
     * with the measured AIS gap model on, a live hull can send nothing for a
       whole day, so under a one-day window it looks retired for that day. The
       default 3-day window rides over such a day, so this lag only appears
-      with ``liveness_days == 1``.
+      with ``liveness_days == 1``. An adapted shadow hull is the exception:
+      its probability of a gappy day is doubled (simulation_rules.md 3.1),
+      so it can, rarely, stay silent through the whole 3-day window (D12)
+      and look retired for that day under the default window too.
     """
     config = SimulatorConfig(n_hulls=200, shadow_fraction=0.1, inspection_budget=10)
     world = SimulatedWorld(1002, config)
@@ -241,7 +244,7 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
 
     ingest(world.warm_start())
     rng = random.Random(2)
-    retired = unlinked = lagging_retirees = silent_days = 0
+    retired = unlinked = lagging_retirees = silent_days = adapted_silent_days = 0
     for day in range(15):
         ingest(world.start_day(day))
         known = {imo for _, imo in links}
@@ -258,8 +261,12 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
                 if world.entry_day(imo) == day:
                     unlinked += 1
                 else:
-                    assert liveness_days == 1 and world.left_day(imo) is None, (imo, day)
-                    silent_days += 1
+                    assert world.left_day(imo) is None, (imo, day)
+                    if liveness_days == 1:
+                        silent_days += 1
+                    else:
+                        assert world.hull(imo).adapted_on(day), (imo, day)
+                        adapted_silent_days += 1
         eligible = sorted(i for i in known if ledger.is_eligible(i, day))
         ledger.record_results(world.inspect(day, rng.sample(eligible, 10), f"p-{day:04d}"))
         ingest(world.generate_ais(day))
@@ -272,6 +279,9 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
         assert silent_days < 0.05 * 15 * config.n_hulls
     else:
         assert lagging_retirees > 0
+        # Silent through 3 days needs three gappy days in a row that cover
+        # every report: rare even at the doubled gap probability.
+        assert adapted_silent_days < 0.01 * 15 * config.n_hulls
 
 
 def test_the_ledger_built_from_outcomes_agrees_with_the_simulator_every_day() -> None:
