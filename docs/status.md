@@ -35,6 +35,8 @@ The plan's risk table lists "component finishes late" as the main schedule risk.
 | #33 | FastAPI and dashboard | Week 6 |
 | #34 | Orchestration and model store: Prefect, `models` table, run ids | Week 6 |
 | #35 | Plan update: timeline, scope changes, decision sign-off, owners | Week 5 |
+| #36 | Manual end-to-end test from a clean clone, then tag v1.0 | Week 7 |
+| #37 | Final presentation and demo | Week 7 |
 
 ## Merge order
 
