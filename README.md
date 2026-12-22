@@ -134,11 +134,12 @@ One day is ~550-600 MB zipped, ~3 GB unzipped, and takes several minutes to proc
 
 ### Agent tools (MCP) and the stub agent
 
-The decision agent reads and acts only through an MCP tool server (`shifting_hulls.mcp_server`, official MCP Python SDK), built for one day from that day's view of the data (`shifting_hulls.agent_tools.DayView`: features, the risk scorer's ranking, eligibility, identity links, AIS and compliance aggregates, all from data published before the day). The five tools of plan Section 3.2:
+The decision agent reads and acts only through an MCP tool server (`shifting_hulls.mcp_server`, official MCP Python SDK), built for one day from that day's view of the data (`shifting_hulls.agent_tools.DayView`: features, the risk scorer's ranking, eligibility, identity links, AIS and compliance aggregates, all from data published before the day). The five tools of plan Section 3.2, plus the exploration queue of D36:
 
 | Tool | Returns |
 |---|---|
 | `get_shortlist(m=60, eligible_only=false)` | The top-m hulls by risk score (m from 1 to N), each with its rank, score, whether it is eligible today (or why not) and all its features, the agent-only text and compliance ones included; with `eligible_only`, only the hulls that may be inspected today (after a few days the top of the ranking is mostly caught hulls) |
+| `get_investigation_queue(n=10)` | The eligible hulls most worth a closer look, best first: the scorer's rank mixed with the evidence it cannot see (compliance, remarks, churn, silence) and with how often the hull was already looked at today. Each entry carries its priority and the reasons behind it |
 | `get_timeline(imo)` | Every AIS identity linked to the hull (one record per MMSI and reported IMO: names, flags, tanker or not, first and last fix) and its silent days in the last 14 |
 | `get_events(imo)` | The compliance events linked to the hull: type, event time, publish time, note |
 | `resolve_identity(records)` | Whether two or more identity records are one hull, with a confidence and a reason: the LLM resolver for `--method agent`, the plain track-matching baseline (`shifting_hulls.resolver.track_match`) otherwise |

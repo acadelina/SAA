@@ -105,6 +105,7 @@ def test_the_agent_reads_the_shortlist_and_its_plan_is_executed_with_its_reasons
 
     first = client.requests[0]
     assert {t["function"]["name"] for t in first["tools"]} == {
+        "get_investigation_queue",
         "get_shortlist",
         "get_timeline",
         "get_events",
@@ -165,13 +166,45 @@ def test_several_calls_in_one_turn_are_answered_in_order_with_their_ids() -> Non
     assert not answers[2]["content"].startswith("Error:")
 
 
-def test_the_cap_can_stop_the_agent_in_the_middle_of_a_turn() -> None:
-    turn = llm_reply(("get_shortlist", {}), ("get_shortlist", {}), ("submit_inspection_plan", PLAN))
-    result, _ = _run([turn], max_tool_calls=2)
-    assert "cap of 2 tool calls" in (result.error or "")
-    # The two calls under the cap ran; the submission over it never reached the server.
-    assert [c.tool for c in result.tool_calls] == ["get_shortlist", "get_shortlist"]
-    assert result.decision.fell_back and result.decision.hulls == _fallback()
+def test_a_repeated_call_is_refused_and_the_day_still_ends_in_a_plan() -> None:
+    first = llm_reply(("get_shortlist", {}), ("get_shortlist", {}))
+    second = llm_reply(("get_shortlist", {}))
+    third = llm_reply(("submit_inspection_plan", PLAN))
+    result, client = _run([first, second, third])
+    assert result.error is None and not result.decision.fell_back
+    # Two executions then a refusal: the third identical call never reached
+    # the server, and the plan was submitted all the same.
+    assert [c.tool for c in result.tool_calls] == [
+        "get_shortlist",
+        "get_shortlist",
+        "submit_inspection_plan",
+    ]
+    steering = " ".join(
+        str(m["content"]) for m in client.requests[-1]["messages"] if m["role"] == "user"
+    )
+    assert "already called get_shortlist" in steering
+
+
+def test_the_last_call_is_kept_for_the_submission() -> None:
+    first = llm_reply(("get_shortlist", {}), ("get_timeline", {"imo": "9000002"}))
+    second = llm_reply(("get_shortlist", {"m": 3}))
+    third = llm_reply(("submit_inspection_plan", PLAN))
+    result, client = _run([first, second, third], max_tool_calls=3)
+    assert result.error is None and not result.decision.fell_back
+    # Two calls investigate, the third is the reserved submission slot; the
+    # call that would have broken the reserve was refused unspent.
+    assert [c.tool for c in result.tool_calls] == [
+        "get_shortlist",
+        "get_timeline",
+        "submit_inspection_plan",
+    ]
+    assert {tool["function"]["name"] for tool in client.requests[-1]["tools"]} == {
+        "submit_inspection_plan"
+    }
+    steering = " ".join(
+        str(m["content"]) for m in client.requests[-1]["messages"] if m["role"] == "user"
+    )
+    assert "only submit_inspection_plan is available now" in steering
 
 
 def test_a_reply_without_a_tool_call_gets_one_reminder() -> None:
@@ -197,7 +230,7 @@ def test_a_reply_without_a_tool_call_gets_one_reminder() -> None:
             {},
             "APIConnectionError",
         ),
-        ([llm_reply(("get_shortlist", {}))] * 3, {"max_tool_calls": 2}, "cap of 2 tool calls"),
+        ([llm_reply(("get_shortlist", {}))] * 3, {"max_tool_calls": 2}, "kept calling other tools"),
         ([llm_reply(content="no"), llm_reply(content="still no")], {}, "stopped twice"),
         ([llm_reply(content="...", finish_reason="length")], {}, "cut off by the token budget"),
         ([llm_reply(("get_shortlist", {}), model="another")], {}, "'another' answered"),

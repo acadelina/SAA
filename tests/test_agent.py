@@ -188,12 +188,13 @@ def _with_client(session: DaySession, work: Any) -> Any:
     return asyncio.run(run())
 
 
-def test_the_server_lists_the_five_tools_with_their_rules() -> None:
+def test_the_server_lists_the_six_tools_with_their_rules() -> None:
     async def work(client: ClientSession) -> Any:
         return await client.list_tools()
 
     tools = {tool.name: tool for tool in _with_client(build_server(make_view()), work).tools}
     assert set(tools) == {
+        "get_investigation_queue",
         "get_shortlist",
         "get_timeline",
         "get_events",

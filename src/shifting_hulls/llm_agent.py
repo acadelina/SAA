@@ -62,6 +62,26 @@ DEFAULT_MAX_TOOL_CALLS = 12
 
 SUBMIT_TOOL = "submit_inspection_plan"
 
+#: Tool calls held back from investigation so the day can always end in a plan
+#: rather than in the scorer's fallback. Measured on seed 1005 day 0, a day can
+#: otherwise spend its whole budget exploring and submit nothing.
+COMMIT_RESERVE = 1
+
+#: Identical calls before the result carries a warning, and before the call is
+#: refused. The hash is of the tool name and its arguments (Hermes' rule).
+STUCK_WARN = 2
+STUCK_REFUSE = 3
+
+#: Refused calls in the commit phase before the day ends with the fallback.
+COMMIT_REFUSALS = 2
+
+#: What the model is told when the investigation phase ends.
+COMMIT_NUDGE = (
+    "Your investigation budget is spent: only submit_inspection_plan is available "
+    "now. Submit exactly {budget} eligible hulls, one reason each. Weigh what you "
+    "found, not only the shortlist order.\n{findings}"
+)
+
 
 class AgentStopped(RuntimeError):
     """The agent ended its day without submitting a plan; the message says why."""
@@ -80,6 +100,20 @@ def openai_tools(tools: list[Tool]) -> list[dict[str, Any]]:
         }
         for tool in tools
     ]
+
+
+def _call_key(name: str, raw_arguments: str) -> str:
+    """A stable identity for a tool call, so a repeat can be recognised.
+
+    The arguments are hashed as sent, with whitespace between tokens removed,
+    so ``{"m": 5}`` and ``{"m":5}`` count as the same call.
+    """
+    try:
+        parsed = json.loads(raw_arguments or "{}")
+        canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    except json.JSONDecodeError:
+        canonical = (raw_arguments or "").replace(" ", "")
+    return f"{name}:{canonical}"
 
 
 def _malformed(name: str, raw_arguments: str, problem: str) -> tuple[str, bool]:
@@ -125,8 +159,14 @@ async def _plan(
 ) -> None:
     """The agent loop for one day; returns once a plan has been submitted."""
     tools = openai_tools((await session.list_tools()).tools)
+    submit_only = [tool for tool in tools if tool["function"]["name"] == SUBMIT_TOOL]
+    if not submit_only:
+        raise AgentStopped(f"the server offers no {SUBMIT_TOOL} tool")
     system = AGENT_SYSTEM_PROMPT.format(
-        budget=budget, shortlist=2 * budget, max_tool_calls=max_tool_calls
+        budget=budget,
+        shortlist=2 * budget,
+        max_tool_calls=max_tool_calls,
+        explore_calls=max(1, max_tool_calls - COMMIT_RESERVE),
     )
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
@@ -135,12 +175,22 @@ async def _plan(
     calls = 0
     reminded = False
     turn = 0
+    committing = False
+    refused = 0
+    #: Times each (tool, arguments) pair has been called today.
+    seen: dict[str, int] = {}
     while True:
+        if not committing and calls >= max_tool_calls - COMMIT_RESERVE:
+            committing = True
+            logger.info("tool-call budget spent at %d calls: committing", calls)
+            messages.append(
+                {"role": "user", "content": COMMIT_NUDGE.format(budget=budget, findings="")}
+            )
         turn += 1
         start = time.perf_counter()
         response = await client.chat.completions.create(
             messages=messages,  # type: ignore[arg-type]
-            tools=tools,  # type: ignore[arg-type]
+            tools=submit_only if committing else tools,  # type: ignore[arg-type]
             **settings.request(),
         )
         seconds = time.perf_counter() - start
@@ -197,17 +247,69 @@ async def _plan(
                 ],
             }
         )
+        notes: list[str] = []
         for call in tool_calls:
+            if not committing and calls >= max_tool_calls - COMMIT_RESERVE:
+                # The reserve applies inside a turn too: a model that batches
+                # its investigations must not spend the submission's call.
+                committing = True
+                notes.append(COMMIT_NUDGE.format(budget=budget, findings=""))
+            name = call.function.name
+            key = _call_key(name, call.function.arguments)
+            if committing and name != SUBMIT_TOOL:
+                # The commit phase offers one tool; anything else is refused
+                # without spending the last call (OpenCode's "tools disabled"
+                # message rather than an error). A model that keeps asking for
+                # refused tools ends the day rather than looping.
+                refused += 1
+                if refused >= COMMIT_REFUSALS:
+                    raise AgentStopped(
+                        "the investigation budget was spent and the model kept calling "
+                        f"other tools instead of {SUBMIT_TOOL}"
+                    )
+                text = f"Error: only {SUBMIT_TOOL} is available now. Submit the plan."
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
+                continue
+            if name != SUBMIT_TOOL and seen.get(key, 0) >= STUCK_REFUSE - 1:
+                text = (
+                    f"Error: you already called {name} with these arguments "
+                    f"{seen[key]} times; the answer has not changed. "
+                    "Look at a different hull, or submit the plan."
+                )
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
+                continue
             if calls == max_tool_calls:
                 raise AgentStopped(
                     f"the cap of {max_tool_calls} tool calls was reached without a submitted plan"
                 )
             calls += 1
-            text, ok = await execute_tool_call(session, call.function.name, call.function.arguments)
+            seen[key] = seen.get(key, 0) + 1
+            text, ok = await execute_tool_call(session, name, call.function.arguments)
+            if ok and seen[key] >= STUCK_WARN and name != SUBMIT_TOOL:
+                notes.append(
+                    f"You have already called {name} with these exact arguments "
+                    f"{seen[key]} times; the answer will not change. "
+                    "Look at a different hull, or submit the plan."
+                )
             messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
-            if ok and call.function.name == SUBMIT_TOOL:
+            if ok and name == SUBMIT_TOOL:
                 logger.info("plan submitted after %d model turns and %d tool calls", turn, calls)
                 return
+        # Tool results stay pure JSON so a client can parse them. The budget is
+        # steering, so it rides in its own message, as Pi's steer queue does.
+        if notes:
+            messages.append({"role": "user", "content": "\n\n".join(notes)})
+        if calls >= max(1, max_tool_calls - COMMIT_RESERVE - 2):
+            left = max_tool_calls - COMMIT_RESERVE - calls
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"[budget: {calls} of {max_tool_calls} tool calls used; "
+                        f"{max(left, 0)} left before only {SUBMIT_TOOL} remains]"
+                    ),
+                }
+            )
 
 
 def make_llm_agent(
