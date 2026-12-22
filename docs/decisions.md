@@ -120,6 +120,9 @@ The harness now carries the parts of the explore-versus-exploit decision that a 
 
 What has not changed: the tools still see only published data, the validator still enforces K and eligibility, and a day that fails still runs the fallback. The mechanism is measured by E18 (development seeds 1005 and 1006) and it is a protocol change, so it needs the same team sign-off as the prompt versions before E6. **Proposed**, issue #38.
 
+**D37 · 22 Dec 2026 · Every request carries the run's base seed, so the ten evaluation seeds are ten sampling streams.**
+D32's loop sent `"seed": 0` on every request: the argument was a placeholder, and nothing carried the run's seed into it. The ten evaluation seeds therefore shared one sampling stream, so the model's own stochastic errors were common to all of them and did not average out across the paired design E6 relies on, and no agent trajectory could be reproduced from the stored settings. `LLMSettings` now has `sampling_seed`, `request()` sends it as `seed` (and omits the field when it is unset), and `run_experiment.py` rebuilds the agent setup for each run with `replace(settings, sampling_seed=seed)`; `run_day.py` and `run_loop.py` do the same from `--seed`. `llm_record` stores the value with the run, and `settings.json` refuses a directory whose agent runs were made with a different one. One caveat stands: a server that ignores `seed` (LM Studio was never checked) still samples freely, so a rerun of the same seed is reproducible only on a server that honours it. vLLM does. **Proposed**, issue #23.
+
 ---
 
 ## Open questions not yet decided

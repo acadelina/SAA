@@ -93,6 +93,7 @@ def llm_record(settings: LLMSettings) -> dict[str, Any]:
         "max_tokens": settings.max_tokens,
         "reasoning_effort": settings.reasoning_effort,
         "timeout_seconds": settings.timeout_seconds,
+        "seed": settings.sampling_seed,
     }
 
 
@@ -253,6 +254,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     agent: AgentSetup | None = None
     llm: dict[str, Any] | None = None
+    llm_settings: LLMSettings | None = None
     if any(m == "agent" for m, _, _ in pending):
         llm_settings = LLMSettings.from_env()
         agent = llm_agent_setup(llm_settings)
@@ -275,6 +277,14 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     for method, strength, seed in pending:
         config = replace(base, text_signal=strength, coupling_signal=strength)
+        # The run's base seed reaches the model, so its sampling differs per
+        # seed instead of every seed sharing one stream (spec 6.1).
+        run_llm = llm
+        run_agent = agent
+        if method == "agent" and llm_settings is not None:
+            settings = replace(llm_settings, sampling_seed=seed)
+            run_llm = llm_record(settings)
+            run_agent = llm_agent_setup(settings)
         start = time.perf_counter()
         system, run = run_system(
             seed,
@@ -282,11 +292,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.days,
             method,
             scorer=scorer if method in SCORER_METHODS else None,
-            agent=agent if method == "agent" else None,
+            agent=run_agent if method == "agent" else None,
             agent_timeout_seconds=args.agent_timeout,
         )
         seconds = time.perf_counter() - start
-        record = run_record(system, run, config, strength, seconds, llm)
+        record = run_record(system, run, config, strength, seconds, run_llm)
         write_json(result_path(out, method, strength, seed), record)
         p = primary_metric([c.catches for c in run.day_counts], config.inspection_budget)
         print(f"{method} s={strength:.2f} seed {seed}: P {p:.3f}, {seconds:.0f} s", flush=True)

@@ -99,6 +99,9 @@ class LLMSettings:
     max_tokens: int = DEFAULT_MAX_TOKENS
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     temperature: float = DEFAULT_TEMPERATURE
+    #: The run's base seed, sent as the sampling seed of every request so the
+    #: model's own sampling varies with the run (spec 6.1). ``None`` sends none.
+    sampling_seed: int | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> LLMSettings:
@@ -127,13 +130,15 @@ class LLMSettings:
     def request(self) -> dict[str, Any]:
         """The arguments every chat request of the system sends, besides its messages."""
         extra_body = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else None
-        return {
+        request: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
-            "seed": 0,
             "extra_body": extra_body,
         }
+        if self.sampling_seed is not None:
+            request["seed"] = self.sampling_seed
+        return request
 
 
 def async_client(settings: LLMSettings) -> AsyncOpenAI:

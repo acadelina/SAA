@@ -453,3 +453,14 @@ def test_a_nested_plan_written_as_text_is_salvaged() -> None:
     )
     result, _ = _run([llm_reply(content=text)])
     assert result.error is None and result.decision.hulls == ("9000006", "9000002")
+
+
+def test_the_run_seed_reaches_the_model_and_is_recorded() -> None:
+    # Spec 6.1: one base seed per run derives the sampling seed, and the base
+    # seed is stored with the run. A constant 0 made every seed one stream.
+    unscoped = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
+    assert "seed" not in unscoped.request()
+    scoped = LLMSettings(
+        base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL, sampling_seed=2007
+    )
+    assert scoped.request()["seed"] == 2007

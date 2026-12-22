@@ -32,6 +32,16 @@ TINY = {"n_hulls": 200, "shadow_fraction": 0.1, "inspection_budget": 5}
 DAYS = 6
 
 
+def test_the_llm_record_keeps_the_run_seed() -> None:
+    from dataclasses import replace
+
+    from shifting_hulls.llm import LLMSettings
+
+    settings = LLMSettings(base_url="http://h/v1", model="m")
+    assert run_experiment.llm_record(settings)["seed"] is None
+    assert run_experiment.llm_record(replace(settings, sampling_seed=2007))["seed"] == 2007
+
+
 def test_int_list_reads_ranges_and_single_seeds() -> None:
     assert run_experiment.int_list("2001-2003,2005") == [2001, 2002, 2003, 2005]
     assert run_experiment.int_list("1005") == [1005]
