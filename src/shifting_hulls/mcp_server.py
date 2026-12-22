@@ -89,7 +89,9 @@ def _submit_description(budget: int) -> str:
         "each with one short reason. Only one submission is accepted. An invalid plan "
         "(wrong size, unknown, ineligible or repeated hull) is replaced by the risk "
         "scorer's top-K. Returns whether the plan was accepted, the plan that will be "
-        "executed and, if rejected, why."
+        "executed and, if rejected, why. The arguments are exactly "
+        '{"items": [{"imo": "<7-digit IMO>", "reason": "<one short sentence>"}, ...]} '
+        f"with K = {budget} items."
     )
 
 

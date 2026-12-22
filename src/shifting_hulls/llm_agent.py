@@ -227,6 +227,14 @@ async def execute_tool_call(
     text = "".join(block.text for block in result.content if isinstance(block, TextContent))
     if result.isError:
         logger.info("tool call %s failed: %s", name, text)
+        if name == SUBMIT_TOOL:
+            # The first line of a schema error is noise to a small model; the
+            # shape it has to produce is what it needs.
+            text = (
+                "Error: the submission was not accepted. Send exactly one JSON object: "
+                '{"items": [{"imo": "<IMO>", "reason": "<one short sentence>"}, ...]}. '
+                f"Original error: {text.splitlines()[0]}"
+            )
         return f"Error: {text}", False
     if result.structuredContent is not None:
         # Compact JSON: a shortlist is long, and the model's context is not.
