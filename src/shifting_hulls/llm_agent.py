@@ -109,10 +109,39 @@ def openai_tools(tools: list[Tool]) -> list[dict[str, Any]]:
 #: models emit this when their parser misses the boundary, and without salvage
 #: the loop sees a text-only reply, reminds the model, and the day falls back.
 _TEXT_TOOL_CALL = re.compile(
-    r"<\|?tool_call\|?>\s*(?:call:)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<args>\{.*?\})"
-    r"\s*(?:<\|?/?tool_call\|?>|$)",
-    re.DOTALL,
+    r"<\|?tool_call\|?>\s*(?:call:)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?=\{)",
 )
+
+
+def _json_object_at(text: str, start: int) -> str | None:
+    """The balanced JSON object starting at ``text[start]``, or ``None``.
+
+    Braces inside strings do not count, so a reason such as ``"{repair}"``
+    cannot end the object early. Nested objects (a plan holds one per hull)
+    are the reason this is a scan rather than a regular expression.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    return None
 
 
 def salvage_tool_call(content: str | None) -> tuple[str, str] | None:
@@ -126,7 +155,9 @@ def salvage_tool_call(content: str | None) -> tuple[str, str] | None:
     match = _TEXT_TOOL_CALL.search(content)
     if match is None:
         return None
-    arguments = match.group("args")
+    arguments = _json_object_at(content, match.end())
+    if arguments is None:
+        return None
     try:
         parsed = json.loads(arguments)
     except json.JSONDecodeError:

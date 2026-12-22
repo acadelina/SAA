@@ -441,3 +441,15 @@ def test_text_that_only_looks_like_a_call_stays_text() -> None:
     bad = "<|tool_call>call:submit_inspection_plan{nope}<|/tool_call>"
     result, _ = _run([llm_reply(content=bad), llm_reply(content="still nothing")])
     assert result.error is not None and "stopped twice" in result.error
+
+
+def test_a_nested_plan_written_as_text_is_salvaged() -> None:
+    # The plan's items are nested objects; a brace scan must reach the last
+    # one, and a brace inside a reason must not end the object early.
+    text = (
+        '<|tool_call>call:submit_inspection_plan{"items": ['
+        '{"imo": "9000006", "reason": "quiet {no events}"}, '
+        '{"imo": "9000002", "reason": "detained"}]}'
+    )
+    result, _ = _run([llm_reply(content=text)])
+    assert result.error is None and result.decision.hulls == ("9000006", "9000002")
