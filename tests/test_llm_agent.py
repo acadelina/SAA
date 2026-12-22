@@ -421,3 +421,23 @@ def test_overlapping_records_are_marked_for_the_model() -> None:
     hand_over = json.loads(resolver_messages(overlapping)[1]["content"])["hand_overs"][0]
     assert hand_over["overlap"] is True and hand_over["possible_move"] is False
 
+
+
+def test_a_tool_call_written_as_text_is_salvaged() -> None:
+    # gemma-4-E4B sometimes writes the chat-template call instead of a
+    # structured one; without salvage the day would fall back.
+    text = (
+        'Here is my plan. <|tool_call>call:submit_inspection_plan'
+        '{"items": [{"imo": "9000006", "reason": "quiet"}, '
+        '{"imo": "9000002", "reason": "detained"}]}<|/tool_call>'
+    )
+    result, _ = _run([llm_reply(content=text)])
+    assert result.error is None and not result.decision.fell_back
+    assert result.decision.hulls == ("9000006", "9000002")
+
+
+def test_text_that_only_looks_like_a_call_stays_text() -> None:
+    # Arguments that do not parse must not become a tool call.
+    bad = "<|tool_call>call:submit_inspection_plan{nope}<|/tool_call>"
+    result, _ = _run([llm_reply(content=bad), llm_reply(content="still nothing")])
+    assert result.error is not None and "stopped twice" in result.error

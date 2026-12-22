@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -100,6 +102,57 @@ def openai_tools(tools: list[Tool]) -> list[dict[str, Any]]:
         }
         for tool in tools
     ]
+
+
+#: A tool call the model wrote as chat-template text instead of a structured
+#: call: ``<|tool_call>call:get_timeline{"imo": "123"}<|/tool_call>``. The local
+#: models emit this when their parser misses the boundary, and without salvage
+#: the loop sees a text-only reply, reminds the model, and the day falls back.
+_TEXT_TOOL_CALL = re.compile(
+    r"<\|?tool_call\|?>\s*(?:call:)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<args>\{.*?\})"
+    r"\s*(?:<\|?/?tool_call\|?>|$)",
+    re.DOTALL,
+)
+
+
+def salvage_tool_call(content: str | None) -> tuple[str, str] | None:
+    """A tool call written as text in ``content``, as ``(name, arguments json)``.
+
+    Only the first call in a reply is salvaged, and only when its arguments
+    parse as a JSON object; anything else stays text.
+    """
+    if not content:
+        return None
+    match = _TEXT_TOOL_CALL.search(content)
+    if match is None:
+        return None
+    arguments = match.group("args")
+    try:
+        parsed = json.loads(arguments)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return match.group("name"), json.dumps(parsed)
+
+
+@dataclass(frozen=True)
+class _SalvagedFunction:
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class _SalvagedCall:
+    """A tool call rebuilt from text, shaped like the SDK's tool-call objects."""
+
+    id: str
+    function: _SalvagedFunction
+    type: str = "function"
+
+    @classmethod
+    def build(cls, call_id: str, name: str, arguments: str) -> _SalvagedCall:
+        return cls(id=call_id, function=_SalvagedFunction(name=name, arguments=arguments))
 
 
 def _call_key(name: str, raw_arguments: str) -> str:
@@ -201,7 +254,9 @@ async def _plan(
             )
         choice = response.choices[0]
         # Only function tools are offered, so only function calls can come back.
-        tool_calls = [c for c in choice.message.tool_calls or [] if c.type == "function"]
+        tool_calls: list[Any] = [
+            call for call in choice.message.tool_calls or [] if call.type == "function"
+        ]
         usage = response.usage
         logger.info(
             "model turn %d: %.1f s, %s prompt and %s completion tokens, finish %s, tool calls %s",
@@ -219,6 +274,12 @@ async def _plan(
             )
         content = strip_thinking(choice.message.content)
         logger.debug("model turn %d text: %r", turn, content[:300])
+        if not tool_calls:
+            salvaged = salvage_tool_call(content)
+            if salvaged is not None:
+                name, arguments = salvaged
+                logger.info("salvaged a %s call written as text", name)
+                tool_calls = [_SalvagedCall.build(f"salvaged-{turn}", name, arguments)]
         if not tool_calls:
             if reminded:
                 raise AgentStopped(
