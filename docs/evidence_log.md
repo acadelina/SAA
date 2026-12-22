@@ -184,6 +184,19 @@ Code in `scripts/backtest/`, design fixed before any control was fetched in [doc
 | Prospective AUC of a logistic model on all features, temporal holdout | 0.78 all hulls, 0.64 tankers | Same | Train on positives listed 2024-06 to 2024-12, test on those listed 2025-02 | Only positives are split by date, so this is a weak temporal test |
 | Rows classified as tankers among positives against controls | 182 of 182 against 121 of 766 | Same | GFW vessel class containing "tanker" | The all-hull comparison partly measures ship type, not churn |
 
+## Agent on the GPU server and the harness of D36 (E18, our own measurement)
+
+E18 is the agent of D36 on gemma-4-E4B-it served by vLLM on one H100, two development seeds, 10 days.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Generation speed, gemma-4-E4B-it FP8 on one H100 | About 165 tokens/s on a short prompt, 125 tokens/s with a 10.6k-token prompt; prefill about 5,200 tokens/s | Our measurement | One request at a time on an idle server, temperature 0 | 4B active class, 128k context, `--gpu-memory-utilization 0.85` |
+| Catches, agent against scorer, 10 days | Seed 1005: 135 against 137. Seed 1006: 137 against 126 | E18 | `run_experiment.py --methods agent,scorer --train-seeds 1001-1004 --days 10` | Two development seeds, no interval |
+| Plans that differ from the scorer's eligible top-K | 11 of 20 days (1005: 6 of 10, 1006: 5 of 10), 1 to 6 picks outside it on those days | E18 | `picks` against `scorer_top_k` in the run files | Before D36 the plan was identical on 40 of 40 days across seeds 1005, 1006, 1007 and 1010 |
+| Fallbacks | 3 of 20 days (1005 days 2 and 6, 1006 day 8) | E18 | `fell_back` in the run files | 5 of 10 on seed 1005 before the mechanism; all three days still reached the model, none was a server failure |
+| Time per agent day | Median 14.3 s (1005) and 20.0 s (1006), worst 62.1 s | E18 | `agent_seconds` in the run files | Two runs sharing one GPU; the two-minute rule holds |
+| Failure modes the harness now handles | Context overflow at a 16k server (2 of 10 days on seed 1005), a day spending all 12 calls without a submission (seed 1005 day 0), and a tool call written as `<|tool_call>call:...` text (4 of 20 days before the salvage) | Our measurement | Server logs and run files | The model, not the harness, remains the main source of variance |
+
 ## Local LLM stand-ins (our own measurement, not the real serving stack)
 
 Free OpenAI-compatible servers used to develop against before the vLLM GPU pod of Section 4 exists. LM Studio is not vLLM and none of these models is a 14B candidate, so these figures say nothing about the real model's speed or quality. Setup in the "Local LLM (vLLM)" section of the README.
