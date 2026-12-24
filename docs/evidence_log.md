@@ -184,6 +184,21 @@ Code in `scripts/backtest/`, design fixed before any control was fetched in [doc
 | Prospective AUC of a logistic model on all features, temporal holdout | 0.78 all hulls, 0.64 tankers | Same | Train on positives listed 2024-06 to 2024-12, test on those listed 2025-02 | Only positives are split by date, so this is a weak temporal test |
 | Rows classified as tankers among positives against controls | 182 of 182 against 121 of 766 | Same | GFW vessel class containing "tanker" | The all-hull comparison partly measures ship type, not churn |
 
+## What is there to gain from the channels the scorer cannot read (E19, our own measurement)
+
+A deterministic rule ranks the eligible hulls by the scorer's score plus half the exploration score of D36, which counts six compliance and remark indicators, unusual churn, unusual silence and a recent event. It is the ceiling for anything that reads those channels, because it applies them directly and without a model's noise. Development seeds 1005 and 1006, 30 days, scorer trained on 1001 to 1004.
+
+| Strength | Precision, scorer | Precision, rule | G (catches a day) | Bootstrap 95% |
+|---|---|---|---|---|
+| 0 | 0.568 | 0.568 | +0.17 | -0.13 to +0.47 |
+| 0.25 | 0.568 | 0.611 | +0.85 | +0.60 to +1.10 |
+| 0.50 | 0.568 | 0.643 | +1.50 | +1.47 to +1.53 |
+| 1.00 | 0.568 | 0.693 | +2.50 | +2.37 to +2.63 |
+
+The gain is zero when the channels carry nothing and rises monotonically with how much they carry, which is the signature of using the coupling rather than a leak. Over the first ten days of a run the gain is +0.75, close to E17's +0.82 from handing the same features to a learned scorer: most of the advantage accumulates as compliance history builds, so a short run understates it.
+
+**Caveat.** Two development seeds, and the simulator's coupling strength is a modelling assumption, not a measured fact about the world. The honest reading is that this is the size of the prize inside the simulation at each strength, not a prediction about real port state control. **Source:** `results/E19sweep`, registered as E19.
+
 ## Agent on the GPU server and the harness of D36 (E18, our own measurement)
 
 E18 is the agent of D36 on gemma-4-E4B-it served by vLLM on one H100, two development seeds, 10 days.
