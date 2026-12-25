@@ -99,6 +99,9 @@ class LLMSettings:
     max_tokens: int = DEFAULT_MAX_TOKENS
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     temperature: float = DEFAULT_TEMPERATURE
+    #: The run's base seed, sent as the sampling seed of every request so the
+    #: model's own sampling varies with the run (spec 6.1). ``None`` sends none.
+    sampling_seed: int | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> LLMSettings:
@@ -127,22 +130,38 @@ class LLMSettings:
     def request(self) -> dict[str, Any]:
         """The arguments every chat request of the system sends, besides its messages."""
         extra_body = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else None
-        return {
+        request: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
-            "seed": 0,
             "extra_body": extra_body,
         }
+        if self.sampling_seed is not None:
+            request["seed"] = self.sampling_seed
+        return request
+
+
+#: How many times a request that never reached the model is retried. Only
+#: connection failures are retried, never a refusal from a server that
+#: answered: a retry of those would hide a real problem behind a plausible
+#: answer, and a dropped tunnel is exactly the case this covers.
+CONNECT_RETRIES = 5
 
 
 def async_client(settings: LLMSettings) -> AsyncOpenAI:
-    """An async client for the agent: one request at a time, no retry."""
+    """An async client for the agent: one request at a time, connection retries.
+
+    A tunnel that drops for a few seconds used to cost the whole day, which the
+    harness recorded as a fallback and a rerun then skipped (E20's first two
+    attempts). The OpenAI client retries only connection errors and 408/409/429
+    by default; five retries with its exponential backoff covers a tunnel
+    restart, and a server that answers with an error still fails at once.
+    """
     return AsyncOpenAI(
         base_url=settings.base_url,
         api_key=settings.api_key,
         timeout=settings.timeout_seconds,
-        max_retries=0,
+        max_retries=CONNECT_RETRIES,
     )
 
 

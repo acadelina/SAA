@@ -52,6 +52,7 @@ import argparse
 import logging
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import psycopg
@@ -368,7 +369,7 @@ def main() -> None:
     agent = None
     if args.method == "agent":
         try:
-            agent = llm_agent_setup(LLMSettings.from_env())
+            agent = llm_agent_setup(replace(LLMSettings.from_env(), sampling_seed=args.seed))
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
 
