@@ -184,6 +184,20 @@ Code in `scripts/backtest/`, design fixed before any control was fetched in [doc
 | Prospective AUC of a logistic model on all features, temporal holdout | 0.78 all hulls, 0.64 tankers | Same | Train on positives listed 2024-06 to 2024-12, test on those listed 2025-02 | Only positives are split by date, so this is a weak temporal test |
 | Rows classified as tankers among positives against controls | 182 of 182 against 121 of 766 | Same | GFW vessel class containing "tanker" | The all-hull comparison partly measures ship type, not churn |
 
+## How much of the prize the agent takes (E20, our own measurement)
+
+Same days, same scorer, same prompts; the agent the only thing that reads the tools.
+
+| Method | Catches a day | Precision | Fallbacks |
+|---|---|---|---|
+| scorer | 11.37 | 0.568 | - |
+| compliance rule (E19's ceiling) | 13.87 | 0.693 | - |
+| agent, gemma-4-E4B-it | 12.05 | 0.603 | 20% |
+
+The agent beats the scorer by +0.68 catches a day, positive on both seeds, and reaches 27% and 28% of the +2.50 a day that the rule reaches at the same coupling. The gap to the rule is where the remaining work is, and it is not a reasoning gap: the six losing days on each seed are three model errors repeated, a repeated hull, a truncated IMO and a plan of nineteen items.
+
+**Caveat.** Two development seeds, one model, temperature 0.6. Enough to place the agent on the scale between the scorer and the rule, not enough to publish as a final number.
+
 ## What is there to gain from the channels the scorer cannot read (E19, our own measurement)
 
 A deterministic rule ranks the eligible hulls by the scorer's score plus half the exploration score of D36, which counts six compliance and remark indicators, unusual churn, unusual silence and a recent event. It is the ceiling for anything that reads those channels, because it applies them directly and without a model's noise. Development seeds 1005 and 1006, 30 days, scorer trained on 1001 to 1004.
