@@ -464,3 +464,14 @@ def test_the_run_seed_reaches_the_model_and_is_recorded() -> None:
         base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL, sampling_seed=2007
     )
     assert scoped.request()["seed"] == 2007
+
+
+def test_the_agent_client_retries_a_dropped_connection() -> None:
+    # A tunnel that drops for a few seconds cost a whole day in E20's first
+    # attempts, which the harness then recorded and skipped. Connection errors
+    # are retried; a server that answers with an error still fails at once.
+    from shifting_hulls.llm import CONNECT_RETRIES, async_client
+
+    settings = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
+    assert CONNECT_RETRIES >= 3
+    assert async_client(settings).max_retries == CONNECT_RETRIES

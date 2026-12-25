@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from mcp import ClientSession
+from mcp.client import Client
 from mcp.types import TextContent, Tool
 from openai import AsyncOpenAI
 
@@ -97,7 +97,7 @@ def openai_tools(tools: list[Tool]) -> list[dict[str, Any]]:
             "function": {
                 "name": tool.name,
                 "description": tool.description or "",
-                "parameters": tool.inputSchema,
+                "parameters": tool.input_schema,
             },
         }
         for tool in tools
@@ -210,7 +210,7 @@ def _malformed(name: str, raw_arguments: str, problem: str) -> tuple[str, bool]:
 
 
 async def execute_tool_call(
-    session: ClientSession, name: str, raw_arguments: str
+    session: Client, name: str, raw_arguments: str
 ) -> tuple[str, bool]:
     """Run one tool call from the model; return the text for the model and whether it worked.
 
@@ -225,7 +225,7 @@ async def execute_tool_call(
         return _malformed(name, raw_arguments, "they are not a JSON object")
     result = await session.call_tool(name, arguments)
     text = "".join(block.text for block in result.content if isinstance(block, TextContent))
-    if result.isError:
+    if result.is_error:
         logger.info("tool call %s failed: %s", name, text)
         if name == SUBMIT_TOOL:
             # The first line of a schema error is noise to a small model; the
@@ -236,14 +236,14 @@ async def execute_tool_call(
                 f"Original error: {text.splitlines()[0]}"
             )
         return f"Error: {text}", False
-    if result.structuredContent is not None:
+    if result.structured_content is not None:
         # Compact JSON: a shortlist is long, and the model's context is not.
-        text = json.dumps(result.structuredContent, separators=(",", ":"))
+        text = json.dumps(result.structured_content, separators=(",", ":"))
     return text, True
 
 
 async def _plan(
-    session: ClientSession,
+    session: Client,
     budget: int,
     client: AsyncOpenAI,
     settings: LLMSettings,
@@ -427,7 +427,7 @@ def make_llm_agent(
     if max_tool_calls < 1:
         raise ValueError(f"max_tool_calls must be at least 1, got {max_tool_calls}")
 
-    async def agent(session: ClientSession, budget: int) -> None:
+    async def agent(session: Client, budget: int) -> None:
         if client is not None:
             await _plan(session, budget, client, settings, max_tool_calls)
             return
