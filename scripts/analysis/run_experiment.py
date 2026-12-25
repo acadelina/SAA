@@ -85,6 +85,27 @@ def result_path(out: Path, method: str, strength: float, seed: int) -> Path:
     return out / f"{method}_s{strength:.2f}_seed{seed}.json"
 
 
+def _needs_running(out: Path, run: tuple[str, float, int]) -> bool:
+    """Whether ``run`` has no usable result: absent, or an agent leg that fell back every day.
+
+    A leg whose every day fell back is a result with no agent in it, and writing
+    it left a rerun nothing to do (E20's first two attempts, both lost to a
+    dropped tunnel). It is rerun instead of being treated as done.
+    """
+    path = result_path(out, *run)
+    if not path.exists():
+        return True
+    method, _, _ = run
+    if method not in AGENT_METHODS:
+        return False
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return True
+    days = record.get("day_records") or []
+    return bool(days) and all(day.get("fell_back") for day in days)
+
+
 def llm_record(settings: LLMSettings) -> dict[str, Any]:
     """The LLM settings worth recording with a run; never the API key or the URL."""
     return {
@@ -232,7 +253,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     runs = [(m, s, seed) for s in strengths for seed in args.seeds for m in methods]
-    pending = [run for run in runs if not result_path(out, *run).exists()]
+    pending = [run for run in runs if _needs_running(out, run)]
     print(f"{len(pending)} of {len(runs)} runs to do, results in {out}", flush=True)
     if not pending:
         return

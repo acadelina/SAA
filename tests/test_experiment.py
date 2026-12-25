@@ -320,3 +320,20 @@ def test_a_fallback_rate_above_ten_percent_is_an_agent_failure() -> None:
     )
     assert "agent failure (fallback rate above 10%, plan Section 6): fallback rate 0.200" in printed
     assert "PASS" not in printed and "FAIL" not in printed
+
+
+def test_a_leg_that_fell_back_every_day_is_run_again(tmp_path: Path) -> None:
+    # E20's first two attempts were lost to a dropped tunnel: every agent day
+    # fell back, the result was written, and a rerun then found nothing to do.
+    out = tmp_path
+    path = run_experiment.result_path(out, "agent", 1.0, 1005)
+    path.write_text(json.dumps({"day_records": [{"fell_back": True}, {"fell_back": True}]}))
+    assert run_experiment._needs_running(out, ("agent", 1.0, 1005))
+
+    path.write_text(json.dumps({"day_records": [{"fell_back": True}, {"fell_back": False}]}))
+    assert not run_experiment._needs_running(out, ("agent", 1.0, 1005))
+
+    # A deterministic method has no agent to fall back and is never rerun.
+    scorer_path = run_experiment.result_path(out, "scorer", 1.0, 1005)
+    scorer_path.write_text(json.dumps({"day_records": [{"fell_back": None}]}))
+    assert not run_experiment._needs_running(out, ("scorer", 1.0, 1005))
