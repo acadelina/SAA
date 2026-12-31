@@ -29,6 +29,13 @@ make up                      # Redis and PostgreSQL on 127.0.0.1
 set -a; . ./.env; set +a
 ```
 
+Without `make` (it is not part of Git Bash), use these instead of `make install` and `make up`:
+```sh
+python -m venv .venv
+.venv/Scripts/python -m pip install -e ".[dev]"
+docker compose up -d
+```
+
 Train the risk scorer on the development seeds (a few minutes, in process):
 ```sh
 .venv/bin/python -I scripts/analysis/measure_scorer.py --save models/scorer-dev.txt

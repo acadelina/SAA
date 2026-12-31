@@ -1,6 +1,6 @@
 # Clean-clone checklist
 
-Run on a machine without an existing checkout. It needs Python 3.11+, Docker, make and Git.
+Run on a machine without an existing checkout. It needs Python 3.11+, Docker and Git. Without `make`, use the equivalent commands in the README and the `Makefile`.
 
 - [ ] `git clone` the repository and enter it
 - [ ] `cp .env.example .env`

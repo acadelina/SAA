@@ -6,7 +6,7 @@ About five minutes. No GPU is needed: `stub_agent` uses the agent's tools withou
 
 ```sh
 docker compose down -v          # deletes the local demo database
-make up
+docker compose up -d
 set -a; . ./.env; set +a
 ```
 `models/scorer-dev.txt` must exist (see the [README](../../README.md#quick-start)).
