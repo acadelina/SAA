@@ -397,7 +397,8 @@ def test_end_day_logs_the_daily_counts(caplog: pytest.LogCaptureFixture) -> None
     assert record.getMessage() == (
         f"day 0: eligible_hulls={counts.eligible_hulls} "
         f"eligible_shadow_hulls={counts.eligible_shadow_hulls} active_shadow_count=50 "
-        f"catches=20 clean_retired={counts.clean_retired} inspected_retired=0"
+        f"catches=20 clean_retired={counts.clean_retired} inspected_retired=0 "
+        "adapted_hulls=0"
     )
 
 def _publish_order(message: dict[str, object]) -> tuple[str, str]:

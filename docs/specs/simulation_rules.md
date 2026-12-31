@@ -373,6 +373,55 @@ The schema names may change during implementation. The semantics above may
 not: a change to what adapts, when, or by how much is a design change and must
 be recorded in the plan's change log.
 
+*Clarification (Dec 2026, issue #24).* The text above cannot be applied
+literally in one place; the code (`simulator_world`) follows these readings,
+proposed in `docs/decisions.md` D35.
+
+- **Visible history.** A hull's prior identities are published as
+  back-dated AIS before it enters (Section 1.2), so by the time a day-0
+  hull adapts its history is already stored and cannot be hidden. History
+  can only be hidden when it is published, which during a run is a shadow
+  newcomer's entry. A shadow newcomer therefore enters adapted with
+  probability equal to the share of the shadow hulls in service that show
+  adapted behaviour on its entry day (the operators it joins have learned),
+  within the cap, drawn from a stream keyed on the seed and the newcomer. An
+  adapted newcomer publishes each prior identity independently with
+  probability 0.30 and always its current one, and has the doubled gap
+  probability from its entry day. A day-0 hull that adapts gets the gap
+  effect only. In the simulator a prior identity is a prior MMSI; names and
+  flags do not change (Section 4.2 clarification), so there is nothing else
+  to hide.
+- **Compliance stream.** Thinning also changes what the compliance stream
+  sees. An adapted newcomer's entry hand-over is from its last kept prior
+  MMSI, and there is none if no prior is kept, so there is then no coupled
+  entry event. A true registry hint can only name a kept prior.
+- **Gap probability.** "The daily probability of an AIS-off gap" is the
+  probability of at least one gap on a hull-day in the gap model; it is
+  multiplied by 2.0, capped at 1, and the gap count on a gappy day and the
+  gap lengths stay as measured (D25). `ais_off_prob`, the per-report no-fix
+  loss, is unchanged.
+- **Draws and order.** Each candidate's draw is keyed on the seed, the day
+  and the hull, so it does not depend on which other hulls are candidates.
+  The draw happens at the end of day d, after the caught hulls have left.
+  Candidates are taken in IMO order, so which hulls adapt once the cap is
+  reached is deterministic.
+- **Cap.** The active shadow fleet is the shadow hulls in service at the
+  start of the day (`active_shadow_count`; for a newcomer, the shadow hulls
+  in service plus those entering that day). That is S under the default
+  one-day replacement delay, and fewer while replacements are pending under
+  a longer one (Section 1.2). Hulls in service that have adapted count
+  against the cap, including those whose change shows only from a later
+  day; a caught adapted hull has left and frees its place.
+- **Config keys.** Flat, like the inspection keys (D16):
+  `adaptation_enabled` (true), `adapt_prob` (0.20), `adapt_delay_days` (2),
+  `adapt_visible_history_multiplier` (0.30), `adapt_gap_multiplier` (2.0),
+  `adapt_max_fraction` (0.80). `trigger`, `applies_to`, `persistent` and
+  `decay_half_life_days` are not keys, because the rule allows one value for
+  each.
+- **Hidden log.** The daily counts gain `adapted_hulls`, the hulls in
+  service that show adapted behaviour that day, for the evaluation only.
+  Nothing published says which hulls adapted.
+
 ---
 
 ## 4. Signal strength and the negative control

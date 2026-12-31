@@ -87,7 +87,10 @@ def test_random_picker_reproduces_the_spec_baseline(
     1.12 in the issue, for shadow replacement only; 1.09 with the matched
     clean turnover that is now the default.
     """
-    config = SimulatorConfig(clean_cooldown_days=cooldown, clean_turnover=turnover)
+    # The spec's figures predate adaptation (E7), so the run turns it off.
+    config = SimulatorConfig(
+        clean_cooldown_days=cooldown, clean_turnover=turnover, adaptation_enabled=False
+    )
     measured = _random_baseline(config)
     expected = _script_baseline(cooldown, turnover == "matched")
 
