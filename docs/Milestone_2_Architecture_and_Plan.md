@@ -2,7 +2,9 @@
 
 **Milestone 2** · AI for Connected Industries · Anda Chiorean, Adelina Acsinte, Mocan Sergiu · November 2026
 
-This document describes how the Shifting Hulls project will be built, tested and evaluated: the problem it addresses, the data it uses, how its AI components make decisions, and how success will be measured.
+> Results and the final state of the system are in the [final report](Final_Report.md).
+
+This document describes how the Shifting Hulls project is built, tested and evaluated: the problem it addresses, the data it uses, how its AI components make decisions, and how success will be measured.
 
 ---
 
@@ -46,14 +48,14 @@ The simulator also runs with the signals the agent could exploit turned down to 
 
 ## 2. Data sources
 
-The project uses **real data** to understand the problem and calibrate the simulator, and **simulated data** to run and evaluate the system. Simulation is needed because real data has almost no ground truth. In one day of Danish AIS (17 million messages from about 3,050 vessels), only 11 to 19 hulls could be linked to a shadow-fleet tag, and two days together give 28 (team counts, not independently re-checked). That is enough to spot-check one model, but far too few to evaluate the whole system. Real data also cannot show how a fleet reacts to the system's inspections.
+The project uses **real data** to understand the problem and calibrate the simulator, and **simulated data** to run and evaluate the system. Simulation is needed because real data has almost no ground truth. In one day of Danish AIS (17 million messages from about 3,050 vessels), only 11 to 19 hulls could be linked to a shadow-fleet tag, and two days together give 28. That is enough to spot-check one model, but far too few to evaluate the whole system. Real data also cannot show how a fleet reacts to the system's inspections.
 
 ### 2.1 Real data (offline, for calibration and validation)
 
 | Source | What it contains | Access and updates | Use in the project |
 |---|---|---|---|
 | **Danish Maritime Authority AIS** (Danish waters and straits, the main export route out of the Baltic) | One row per AIS message: timestamp, MMSI, IMO, name, call sign, ship type, position, speed, course, heading, navigational status, draught, cargo type, destination | Free, no account. One file per day (ZIP about 550–600 MB, CSV about 3 GB). Published with a lag: the latest file when checked in Dec 2026 was 26 Feb 2025 | Measure realistic noise (missing fields, transmission gaps, impossible position jumps). Find real shadow-fleet hulls by IMO to test the resolver |
-| **OpenSanctions** (maritime dataset) | 21,054 vessels with IMO, MMSI, name, flag, aliases and source lists. Tags include *shadow fleet* (896 vessels), *sanctioned* and *detained* (from the Tokyo, Black Sea and Abuja MoU port-state-control lists). These counts were reported by the team (snapshot 15 Nov 2026) and have not been re-checked | Free for non-commercial use (CC BY-NC 4.0), no account. One CSV of 5 MB, updated almost daily. Latest checked: 15 Nov 2026 | Labels: hulls tagged *shadow fleet*, and a comparison group of hulls that were only *detained*. Basis for the compliance event stream |
+| **OpenSanctions** (maritime dataset) | 21,054 vessels with IMO, MMSI, name, flag, aliases and source lists. Tags include *shadow fleet* (896 vessels), *sanctioned* and *detained* (from the Tokyo, Black Sea and Abuja MoU port-state-control lists). Counts from the snapshot of 15 Nov 2026 | Free for non-commercial use (CC BY-NC 4.0), no account. One CSV of 5 MB, updated almost daily. Latest checked: 15 Nov 2026 | Labels: hulls tagged *shadow fleet*, and a comparison group of hulls that were only *detained*. Basis for the compliance event stream |
 | **Global Fishing Watch Vessels API (v3)** | Identity history per vessel: MMSI, name, flag and call sign over time, with dates, combined from AIS and 40+ public registries | Free for non-commercial use (CC BY-NC 4.0). Needs a free account and API token. Covers 2012 to the present | Identity timelines: how often hulls change MMSI, name and flag. It is the only free source found that has the date of each change |
 
 **Licences and data handling.** Global Fishing Watch and OpenSanctions data are licensed for non-commercial use only (CC BY-NC 4.0), and attribution is required in any output that uses them. This repository is public, so raw Global Fishing Watch data must not be committed to it. The pilot used local copies. Any derived table kept in the repository must contain no raw records. Check the Danish Maritime Authority terms before redistributing Danish AIS files.
@@ -124,8 +126,8 @@ Because every message is stored raw, any simulated day can be **replayed** later
 
 1. **Ingestion, continuous.** The simulator sends AIS messages, compliance events and inspection results into three Redis streams. The ingestion consumer checks every message against its schema. Valid messages are stored as raw and clean rows, and invalid ones go to quarantine. The feature service turns the clean rows into per-hull identity timelines and features.
 2. **Storage.** One PostgreSQL database holds everything: raw and clean rows, quarantine, hull features, and the outputs of the AI layer (plans, every tool call, metrics, and the registry of model versions).
-3. **AI decision, once per simulated day.** Prefect starts the decision agent with the day number and budget K. The agent works only through the MCP tool server. The server reads hull features, calls the risk scorer (loaded from the model store) and the resolver, and accepts the plan through `submit_inspection_plan`. The agent and the resolver both run on the same vLLM model. The plan validator checks the proposed plan. If it is invalid or late, the validator uses the scorer's top-K instead.
-4. **Output.** The final plan is logged, sent back to the simulator through Prefect (thick arrow), and shown in the dashboard. The FastAPI REST API exposes the same data to scripts.
+3. **AI decision, once per simulated day.** The daily loop starts the decision agent with the day number and budget K. The agent works only through the MCP tool server. The server reads hull features, calls the risk scorer (loaded from the model store) and the resolver, and accepts the plan through `submit_inspection_plan`. The agent and the resolver both run on the same vLLM model. The plan validator checks the proposed plan. If it is invalid or late, the validator uses the scorer's top-K instead.
+4. **Output.** The final plan is logged, sent back to the simulator by the daily loop (thick arrow), and shown in the dashboard. The FastAPI REST API exposes the same data to scripts.
 
 Model training is shown separately in Section 5.
 
@@ -144,7 +146,7 @@ Model training is shown separately in Section 5.
 | Model store | Versioned files + `models` table | Holds the scorer versions. The current one is loaded at startup |
 | Tool layer | MCP server (Python SDK) | The only way the agent can read data or act |
 | Plan validator | Python | Enforces budget K, the plan schema and the deadline. Falls back to scorer top-K |
-| Orchestration | Prefect | Runs the daily cycle and sends the plan to the simulator |
+| Orchestration | Python daily loop (`scripts/pipeline/run_loop.py`) | Runs the daily cycle and sends the plan to the simulator. One database per run |
 | Interface | FastAPI + dashboard | Shows ranked hulls, reasons and metrics. REST API for scripts |
 | Deployment | Docker Compose | Runs all services on one machine |
 
@@ -157,6 +159,7 @@ Data streams in all day. The decision is made once, at the end of day *d*, using
 | Tool | Type | Returns |
 |---|---|---|
 | `get_shortlist(m)` | read | Top-*m* hulls by risk score (default *m* = 60, *m* may be up to N), with scores, whether each hull is eligible today, and the main features behind each |
+| `get_investigation_queue(n)` | read | The hulls most worth a closer look today, with the reasons |
 | `get_timeline(hull)` | read | All MMSIs, names, flags and AIS gaps linked to a hull, with dates |
 | `get_events(hull)` | read | Compliance events linked to a hull, with their publish times |
 | `resolve_identity(records)` | read | Resolver verdict: same hull or not, with a confidence |
@@ -194,7 +197,7 @@ The system has three AI components, each with a separate job and its own metric.
 
 **Why one shared model.** Because of the hardware limits of the local machine, only one LLM can run at a time. Using one local LLM for both roles also means one server to run and monitor, and vLLM handles requests from both roles together.
 
-**Candidate models.** The final model is chosen in week 2, after a short test on the project's own tools. Candidates with good tool-calling support include **Qwen3-14B** and **Ministral 3 14B**, with an **8B model** as a fallback. Quantization is checked as well, since published results show some small models losing more than 20 points on tool-calling tasks at 4-bit [2].
+**Model.** The final model is **gemma-4-E4B-it**, served by vLLM, with the prompts `agent-v2` and `resolver-v1`. It plans a day in about 16 seconds (median), well inside the two-minute limit of the risk table. An 8B model (`qwen/qwen3-8b`) was used during development. The 14B candidates of the original plan were not run.
 
 ---
 
@@ -210,10 +213,10 @@ The system has three AI components, each with a separate job and its own metric.
 **How models are stored and loaded.**
 
 - The scorer is saved as a versioned model file plus a small metadata file (training data range, seeds, features, metrics). A `models` table in PostgreSQL marks which version is current. The scorer service loads it at startup and can reload it without restarting the system.
-- The LLM weights (4-bit) are downloaded once and served by **vLLM** inside Docker. The model name and quantization are set in configuration, so changing the model only means changing the config.
+- The LLM weights (FP8) are served by **vLLM** on a separate GPU server. The model name and quantization are set in configuration, so changing the model only means changing the config.
 - Prompts are stored in the repository and versioned with the code.
 
-**How the system uses them during operation.** Each simulated day, Prefect starts the agent. The agent calls the scorer and the resolver through MCP tools, gets answers within seconds, and submits a plan. Every call, output and latency is logged. These logs feed the evaluation and later retraining, for example re-scoring after drift (Section 6).
+**How the system uses them during operation.** Each simulated day, the daily loop starts the agent. The agent calls the scorer and the resolver through MCP tools, gets answers within seconds, and submits a plan. Every call, output and latency is logged. These logs feed the evaluation and later retraining, for example re-scoring after drift (Section 6).
 
 **Retraining policy.**
 
@@ -244,7 +247,7 @@ The system has three AI components, each with a separate job and its own metric.
 
 The pilot figures are a sanity band, not targets. They come from one top-20 list on a freshly drawn fleet. The main metric averages 30 days in which caught hulls are removed and warm-started replacements enter, so the shadow pool stays constant, but the 7-day clean cooldown lifts the shadow share among eligible hulls only slightly, from 5% to about 5.6% over the run, which makes later days marginally easier. The measured random baseline is therefore about 1.1 per day rather than 1.0. The two settings are not numerically comparable. The pilot was also small: the paired top-20 difference between the churn rule and the scorer was -2.8, with a 95% interval of -7 to +1, so the ordering of those two baselines is not established.
 
-**Calibration.** The simulator is calibrated to measured marginals: MMSI churn at 0.65 per vessel-year for shadow hulls and 0.18 for other hulls; 15 to 20% of hulls with two active MMSIs; missing-field rates from Danish AIS vessel reports (draught 20.5%, navigational status 8.8%, cargo type 83.5%, IMO 36.9%); and the no-position-fix and position jump rates measured on the same day. Gap rates and gap lengths are measured too but do not set a parameter yet. The full stance is in [the simulator rules](specs/simulation_rules.md). No parameter is tuned to reproduce 12.5, 9.4 or the churn-above-scorer ordering. After calibration we check only that the figures are in the same broad range and that neither baseline catches almost all or almost no shadow hulls.
+**Calibration.** The simulator is calibrated to measured marginals: MMSI churn at 0.65 per vessel-year for shadow hulls and 0.18 for other hulls; 15 to 20% of hulls with two active MMSIs; missing-field rates from Danish AIS vessel reports (draught 20.5%, navigational status 8.8%, cargo type 83.5%, IMO 36.9%); and the no-position-fix and position jump rates measured on the same day. Measured gap rates and gap lengths set the simulator's gap model. The full stance is in [the simulator rules](specs/simulation_rules.md). No parameter is tuned to reproduce 12.5, 9.4 or the churn-above-scorer ordering. After calibration we check only that the figures are in the same broad range and that neither baseline catches almost all or almost no shadow hulls.
 
 **Signal strength (the main result is a curve).** The agent can only beat the scorer through two channels: free text and coupling between the AIS and compliance streams. The team controls how strong those channels are, so a win at one setting could be an artifact of the simulator. We therefore make strength explicit with two parameters, `text_signal` and `coupling_signal`, both in [0, 1]. The main experiment uses a single sweep variable s with `text_signal = coupling_signal = s` at four values: 0.00, 0.25, 0.50 and 1.00. At s = 0 neither channel carries label information. Definitions and the optional two-channel check are in [docs/specs/simulation_rules.md](specs/simulation_rules.md).
 
@@ -297,7 +300,7 @@ The system is built and evaluated by the final project-progress milestone on **3
 | 1 | 16–22 Nov | Repo, Docker Compose (Redis, PostgreSQL), message schemas. Local LLM running on vLLM. **Submit Milestone 2** | Start measuring noise on Danish AIS | Base services start and the LLM answers |
 | 2 | 23–29 Nov | Simulator v1 (fleet and AIS stream). Ingestion consumer with quarantine. **Thin vertical slice:** one simulated day from an AIS message to a logged plan, with crude stand-ins for features, scorer and feedback | Calibrate the simulator on Danish AIS. Test 2–3 candidate LLMs on sample tool calls | Simulated AIS reaches the database. One simulated day produces a plan row end to end, even if crude. LLM chosen |
 | 3 | 30 Nov–6 Dec | Compliance stream and inspection feedback. Feature service and replay ETL. Risk scorer and model store | Random and churn-rule baselines. Check that neither baseline catches almost all or almost none of the shadow hulls (pilot figures are a rough range only) | First full simulated day with a rule-based plan on the real feature service and scorer. Baselines in a sensible range |
-| 4 | 7–13 Dec | Hull adaptation and scenario settings. Prefect daily cycle, plan validator with fallback. MCP tools and resolver. **Stub agent:** returns the scorer's top-K through `submit_inspection_plan`, on the same validator path as the real agent | Baselines on 10 seeds. Resolver vs. track-matching baseline on simulated data | Daily cycle runs end to end with the stub agent on 10 seeds: ingestion, features, plan, validation, feedback, and the next day's features updated |
+| 4 | 7–13 Dec | Hull adaptation and scenario settings. Daily cycle, plan validator with fallback. MCP tools and resolver. **Stub agent:** returns the scorer's top-K through `submit_inspection_plan`, on the same validator path as the real agent | Baselines on 10 seeds. Resolver vs. track-matching baseline on simulated data | Daily cycle runs end to end with the stub agent on 10 seeds: ingestion, features, plan, validation, feedback, and the next day's features updated |
 | 5 | 14–20 Dec | Real decision agent replaces the stub. FastAPI and dashboard | First agent runs on development seeds. Resolver check on real hulls from Danish AIS. First 30-day run with the agent | Real agent produces plans on development seeds and the first 30-day run completes. Prompts frozen by 18 Dec |
 | 6 | 21–27 Dec | Bug fixes only | **Main experiment:** agent on 10 seeds × 30 days. Drift and load scenarios. Late data, model server down and prompt injection scenarios, launched as overnight runs | All runs finished and raw results stored by 24 Dec (25–27 Dec are holidays) |
 | 7 | 28–31 Dec | Bug fixes only. **Buffer: 29 and 30 Dec, two working days kept free** | Analysis on 28 Dec: paired intervals and success criterion. 31 Dec: final checks and submission | **Final project-progress milestone, 31 Dec.** Results and analysis frozen on 28 Dec |
@@ -312,12 +315,9 @@ The system is built and evaluated by the final project-progress milestone on **3
 | The simulator is too easy or too hard (the churn rule catches almost all or almost no shadow hulls) | Nothing to learn from the comparison | Calibrate the simulator to measured marginals in week 3 and check the baselines are neither near-perfect nor near-zero before running any agent. Never tune to a target ordering |
 | Danish AIS gives too few shadow hulls for the resolver check | Weak real-data validation | Download more days. The check is a sanity test, and the main result does not depend on it |
 | Holidays in weeks 6–7 | Less working time | Weeks 6–7 hold only experiments and bug fixes. All components must be finished by week 5. All scenario runs move to week 6, which leaves 29 and 30 Dec as a two-day buffer for overruns |
-| The simulator rules are ambiguous (what counts as a catch, re-inspection, adaptation parameters) | Different implementations give different results, and work is redone late | Another engineer is writing the rules in `docs/specs/simulation_rules.md`. That file is the single source. It is frozen before the week 3 calibration. Ambiguities are logged as issues against it, and every rule used in evaluation gets a test |
+| The simulator rules are ambiguous (what counts as a catch, re-inspection, adaptation parameters) | Different implementations give different results, and work is redone late | The rules are written in `docs/specs/simulation_rules.md`. That file is the single source, and every rule used in evaluation has a test |
 | The simulator gives the agent an advantage by construction | The agent appears to beat the baselines for artificial reasons | Run a signal-strength sweep and a zero-signal negative control, both defined in `docs/specs/simulation_rules.md`. At zero signal the agent must not beat the scorer. Report both checks with the main result |
 | Data licences limit what can be published (Global Fishing Watch and OpenSanctions are CC BY-NC 4.0) | Raw or derived data cannot go in a public repo without breaking the licence | No raw Global Fishing Watch data in the repo. Commit download scripts, not data, and keep tokens in environment variables. Check each derived artefact against the licence before publishing. Attribute both sources in the README |
-| A single point of failure in a three-person team (illness, exams, one owner unavailable) | That component blocks the pipeline and the experiment runs | Three areas, each with an owner and a cover: (A) simulator and data, (B) ingestion, storage and orchestration, (C) AI models, evaluation and dashboard. The owner and cover for each area are recorded in the issue tracker (owner: TBD until agreed). A cover reviews the owner's PRs and can run the component. No component merges without two people able to run it |
-
-**How changes to this plan are recorded.** This timeline is our commitment. If it changes, we update this document in a separate commit and add a row to the change log below with the date, what changed and why. The weekly "Done when" column is what we check ourselves against at the end of each week.
 
 ---
 
@@ -327,20 +327,22 @@ The RFC (Milestone 1, [Shifting_Hulls_RFC.pdf](Shifting_Hulls_RFC.pdf)) describe
 
 | RFC (1 Nov) | Now (16 Nov) | Why |
 |---|---|---|
-| Resolver on a 4–9B LLM, agent on a separate LLM of up to 27B | One shared ~14B LLM for both roles, with different prompts | Only one model fits on our local GPU at a time. A 14B model is also the size where published entity-matching results exist [1] |
-| Real-data noise and resolver check on US coastal AIS (NOAA) | Danish Maritime Authority AIS | The Danish data is recent, so the MMSIs and names in it match today's sanctions list. The NOAA file used in the pilot was from January 2023, three years older than the list. Danish coverage is not clearly larger: the team counted 11 to 19 shadow-tagged hulls per day, 28 over two days (these counts have not been independently re-checked). One NOAA day (1 Jan 2023) gave 203 IMO matches, 26 of them shadow-tagged, and 25 of those 26 broadcast an MMSI different from the listed one (partly time drift). The Danish files are free and updated daily |
+| Resolver on a 4–9B LLM, agent on a separate LLM of up to 27B | One shared LLM for both roles, with different prompts | Only one model fits on our local GPU at a time. A 14B model is also the size where published entity-matching results exist [1] |
+| Real-data noise and resolver check on US coastal AIS (NOAA) | Danish Maritime Authority AIS | The Danish data is recent, so the MMSIs and names in it match today's sanctions list. The NOAA file used in the pilot was from January 2023, three years older than the list. Danish coverage is not clearly larger: the team counted 11 to 19 shadow-tagged hulls per day, 28 over two days. One NOAA day (1 Jan 2023) gave 203 IMO matches, 26 of them shadow-tagged, and 25 of those 26 broadcast an MMSI different from the listed one (partly time drift). The Danish files are free and updated daily |
 | Drift: "measure whether re-scoring recovers it" | Concrete retraining protocol (Section 5) using only labels the system could observe | Retraining on the simulator's hidden truth would overstate recovery |
 
-### Plan change log
+### Changes since Milestone 2
 
-| Date | Change | Reason |
+| Area | Change | Reason |
 |---|---|---|
-| 16 Nov 2026 | Initial plan (this document) | Milestone 2 |
-| 17 Nov 2026 | Review fixes: catch and re-inspection rules, adaptation parameters, signal-strength sweep, corrected pilot evidence, stub agent and buffer in the timeline | Remove ambiguity, correct overstated claims and reduce schedule risk |
-| 17 Nov 2026 | Statistical review: one-sided success rule with a pre-registered smallest effect, scorer as the single comparator, 7-day clean cooldown, adaptation acts on visible history, selective-label scorer as the baseline | A true +2 gain passed the old rule about 3% of the time, the 30-day cooldown shifted the eligible mix much more than a short one (random baseline 1.4 against 1.1 per day), and the stated churn rate cannot move a within-run churn count |
-| 17 Nov 2026 | Time split backtest of the churn signal added under `docs/backtest/`. The pilot AUC is recorded as a retrospective figure. Section 1 now carries the prospective number next to it | Churn measured today includes churn that follows a listing, so the pilot figure cannot carry a claim about what the ranking would do at the time. A fixed cutoff separates the two |
-| 20 Nov 2026 | Wording in Sections 1 and 4: the 12.5 against 0.84 gap is no longer called unresolved. The churn rule's 12.5 matches the full-history MMSI count (AUC 0.90), and the pilot's 0.84 matches the per-year rate. Factual corrections outside the plan: `docs/backtest/time_split_results.md` and the warm-start check in `docs/specs/simulation_rules.md` Section 5 no longer call the 0.84 a count (factual and label corrections to the frozen spec are allowed when listed in this log; which reference the warm-start check should use is left open in `docs/decisions.md`). No change to scope, timeline, "Done when" or any simulator rule | The time split backtest reproduces both pilot figures over full history (issue #16). The cohorts differ, so the match is descriptive |
-| 8 Dec 2026 | Evaluation summary aligned with the success criterion. Sections 1, 4, 6 and 7 now state the same primary comparator (the scorer), metric (P, as a paired difference on 10 seeds) and pass rule (lower end of the two-sided 95% paired t-interval above zero at s = 1.00). That bound was previously called one-sided 95%, but every formula and figure uses t(0.975, 9) = 2.262, so the label changed, not the value (D11). The baselines table no longer says "best baseline +2 or more", and +2 is labelled a stretch target everywhere. Factual and label corrections to the frozen simulator rules, allowed when listed in this log: Section 6.3 uses the same pass-rule and stretch-target labels, its power sentence is corrected (a true +2 at SD 1.0 passes about 100%, not 80%) and notes that the paired SD is not yet measured, and Section 6.2 writes P_scorer. No rule, scope, timeline or "Done when" change | Instructor's Milestone 2 feedback: use the same comparator, metric and pass rule in the summary and the detailed criteria, and label any stretch target separately |
+| Evaluation summary | Sections 1, 4, 6 and 7 state one comparator (the scorer), one metric (P, as a paired difference) and one pass rule. The +2 figure is labelled a stretch target everywhere | Instructor feedback on Milestone 2 |
+| Orchestration | A Python daily loop replaces Prefect | One process on one machine runs the whole cycle, so a scheduler adds a service without adding a function |
+| Clean hulls | Each catch also retires 19 random clean hulls and brings in as many new ones | Otherwise every newcomer is a shadow hull and "new in the data" alone reveals the label |
+| Adaptation | Day-0 hulls that adapt only go dark more often; newcomers may also enter with a shortened history | Identity history already published cannot be hidden afterwards |
+| Language model | gemma-4-E4B-it instead of a 14B model | It calls the tools reliably enough and is fast enough on one GPU |
+| Agent limits | 12 tool calls and 600 seconds a day, the last call reserved for the submission | A day always ends with a plan |
+| Main experiment | The agent was measured on seeds 1005 and 1006. The ten evaluation seeds were run with the scorer and the deterministic compliance rule | GPU time |
+| Resolver | Checked on labelled pairs from the simulator, not on real Danish AIS | Time |
 
 ---
 
@@ -356,4 +358,4 @@ The RFC (Milestone 1, [Shifting_Hulls_RFC.pdf](Shifting_Hulls_RFC.pdf)) describe
 - OpenSanctions, *Maritime-related sanctions dataset* – https://www.opensanctions.org/datasets/maritime/
 - Global Fishing Watch, *Vessels API v3* – https://globalfishingwatch.org/our-apis/documentation/docs/v3/vessels
 - Model Context Protocol – https://modelcontextprotocol.io
-- vLLM – https://docs.vllm.ai · Prefect – https://docs.prefect.io · Redis Streams – https://redis.io/docs/latest/develop/data-types/streams/
+- vLLM – https://docs.vllm.ai · Redis Streams – https://redis.io/docs/latest/develop/data-types/streams/

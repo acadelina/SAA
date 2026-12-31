@@ -123,7 +123,7 @@ It is not proof: the cohorts differ (149 hulls per side in the pilot, 182 and
 4. **It does not settle whether the agent idea is good.** The same result leaves
    more room for a method that uses things this backtest cannot see: text,
    cross stream links, and the interaction with an inspector who adapts. That is
-   an argument, not a measurement, and the plan should say so.
+   an argument, not a measurement.
 
 ## Threats to this result
 

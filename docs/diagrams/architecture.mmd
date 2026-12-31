@@ -22,12 +22,12 @@ flowchart TB
 
         subgraph AI["3 · AI decision (once per simulated day)"]
             direction LR
-            PRE["<b>Prefect</b><br/>daily flow"]
+            PRE["<b>Daily loop</b><br/>run_loop.py"]
             AGT["<b>Decision agent</b><br/>LLM, agent prompt"]
             MCP["<b>MCP tool server</b><br/>read-only tools +<br/>submit_inspection_plan"]
             SCO["<b>Risk scorer</b><br/>LightGBM"]
             RES["<b>Resolver</b><br/>LLM, resolver prompt"]
-            VLLM["<b>vLLM</b><br/>one local 4-bit model"]
+            VLLM["<b>vLLM</b><br/>one shared model"]
             MS[("<b>Model store</b><br/>versioned scorer")]
             VAL["<b>Plan validator</b><br/>budget K, schema, timeout"]
 
@@ -54,6 +54,6 @@ flowchart TB
     FEAT --> HF
     HF -->|"features, timelines"| MCP
     VAL -->|"final plan"| LOG
-    VAL ==>|"inspection plan (via Prefect)"| SIM
+    VAL ==>|"inspection plan (via daily loop)"| SIM
     LOG --> API
     API --> USER
