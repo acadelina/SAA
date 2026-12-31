@@ -33,6 +33,7 @@ from datetime import timedelta
 from typing import Any
 
 import psycopg
+from mcp.server.mcpserver.exceptions import ToolError
 
 from shifting_hulls.baselines import RankedHull
 from shifting_hulls.features import (
@@ -66,8 +67,14 @@ Rank = Callable[[Features], list[RankedHull]]
 _DAY = timedelta(days=1)
 
 
-class ToolArgumentError(ValueError):
-    """A tool was called with an argument it cannot use; the message says why."""
+class ToolArgumentError(ToolError, ValueError):
+    """A tool was called with an argument it cannot use; the message says why.
+
+    It is also an MCP ``ToolError`` because that is the only exception type
+    whose message reaches the client in SDK 2.x: a plain exception arrives as
+    "Error executing tool X" with nothing to correct, and the agent learns
+    from exactly that text (D39).
+    """
 
 
 @dataclass(frozen=True)

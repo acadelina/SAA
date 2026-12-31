@@ -85,6 +85,27 @@ def result_path(out: Path, method: str, strength: float, seed: int) -> Path:
     return out / f"{method}_s{strength:.2f}_seed{seed}.json"
 
 
+def _needs_running(out: Path, run: tuple[str, float, int]) -> bool:
+    """Whether ``run`` has no usable result: absent, or an agent leg that fell back every day.
+
+    A leg whose every day fell back is a result with no agent in it, and writing
+    it left a rerun nothing to do (E20's first two attempts, both lost to a
+    dropped tunnel). It is rerun instead of being treated as done.
+    """
+    path = result_path(out, *run)
+    if not path.exists():
+        return True
+    method, _, _ = run
+    if method not in AGENT_METHODS:
+        return False
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return True
+    days = record.get("day_records") or []
+    return bool(days) and all(day.get("fell_back") for day in days)
+
+
 def llm_record(settings: LLMSettings) -> dict[str, Any]:
     """The LLM settings worth recording with a run; never the API key or the URL."""
     return {
@@ -93,6 +114,7 @@ def llm_record(settings: LLMSettings) -> dict[str, Any]:
         "max_tokens": settings.max_tokens,
         "reasoning_effort": settings.reasoning_effort,
         "timeout_seconds": settings.timeout_seconds,
+        "seed": settings.sampling_seed,
     }
 
 
@@ -231,7 +253,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     runs = [(m, s, seed) for s in strengths for seed in args.seeds for m in methods]
-    pending = [run for run in runs if not result_path(out, *run).exists()]
+    pending = [run for run in runs if _needs_running(out, run)]
     print(f"{len(pending)} of {len(runs)} runs to do, results in {out}", flush=True)
     if not pending:
         return
@@ -253,6 +275,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     agent: AgentSetup | None = None
     llm: dict[str, Any] | None = None
+    llm_settings: LLMSettings | None = None
     if any(m == "agent" for m, _, _ in pending):
         llm_settings = LLMSettings.from_env()
         agent = llm_agent_setup(llm_settings)
@@ -275,6 +298,14 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     for method, strength, seed in pending:
         config = replace(base, text_signal=strength, coupling_signal=strength)
+        # The run's base seed reaches the model, so its sampling differs per
+        # seed instead of every seed sharing one stream (spec 6.1).
+        run_llm = llm
+        run_agent = agent
+        if method == "agent" and llm_settings is not None:
+            settings = replace(llm_settings, sampling_seed=seed)
+            run_llm = llm_record(settings)
+            run_agent = llm_agent_setup(settings)
         start = time.perf_counter()
         system, run = run_system(
             seed,
@@ -282,11 +313,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.days,
             method,
             scorer=scorer if method in SCORER_METHODS else None,
-            agent=agent if method == "agent" else None,
+            agent=run_agent if method == "agent" else None,
             agent_timeout_seconds=args.agent_timeout,
         )
         seconds = time.perf_counter() - start
-        record = run_record(system, run, config, strength, seconds, llm)
+        record = run_record(system, run, config, strength, seconds, run_llm)
         write_json(result_path(out, method, strength, seed), record)
         p = primary_metric([c.catches for c in run.day_counts], config.inspection_budget)
         print(f"{method} s={strength:.2f} seed {seed}: P {p:.3f}, {seconds:.0f} s", flush=True)

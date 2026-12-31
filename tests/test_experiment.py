@@ -32,6 +32,16 @@ TINY = {"n_hulls": 200, "shadow_fraction": 0.1, "inspection_budget": 5}
 DAYS = 6
 
 
+def test_the_llm_record_keeps_the_run_seed() -> None:
+    from dataclasses import replace
+
+    from shifting_hulls.llm import LLMSettings
+
+    settings = LLMSettings(base_url="http://h/v1", model="m")
+    assert run_experiment.llm_record(settings)["seed"] is None
+    assert run_experiment.llm_record(replace(settings, sampling_seed=2007))["seed"] == 2007
+
+
 def test_int_list_reads_ranges_and_single_seeds() -> None:
     assert run_experiment.int_list("2001-2003,2005") == [2001, 2002, 2003, 2005]
     assert run_experiment.int_list("1005") == [1005]
@@ -310,3 +320,20 @@ def test_a_fallback_rate_above_ten_percent_is_an_agent_failure() -> None:
     )
     assert "agent failure (fallback rate above 10%, plan Section 6): fallback rate 0.200" in printed
     assert "PASS" not in printed and "FAIL" not in printed
+
+
+def test_a_leg_that_fell_back_every_day_is_run_again(tmp_path: Path) -> None:
+    # E20's first two attempts were lost to a dropped tunnel: every agent day
+    # fell back, the result was written, and a rerun then found nothing to do.
+    out = tmp_path
+    path = run_experiment.result_path(out, "agent", 1.0, 1005)
+    path.write_text(json.dumps({"day_records": [{"fell_back": True}, {"fell_back": True}]}))
+    assert run_experiment._needs_running(out, ("agent", 1.0, 1005))
+
+    path.write_text(json.dumps({"day_records": [{"fell_back": True}, {"fell_back": False}]}))
+    assert not run_experiment._needs_running(out, ("agent", 1.0, 1005))
+
+    # A deterministic method has no agent to fall back and is never rerun.
+    scorer_path = run_experiment.result_path(out, "scorer", 1.0, 1005)
+    scorer_path.write_text(json.dumps({"day_records": [{"fell_back": None}]}))
+    assert not run_experiment._needs_running(out, ("scorer", 1.0, 1005))

@@ -105,6 +105,7 @@ def test_the_agent_reads_the_shortlist_and_its_plan_is_executed_with_its_reasons
 
     first = client.requests[0]
     assert {t["function"]["name"] for t in first["tools"]} == {
+        "get_investigation_queue",
         "get_shortlist",
         "get_timeline",
         "get_events",
@@ -165,13 +166,45 @@ def test_several_calls_in_one_turn_are_answered_in_order_with_their_ids() -> Non
     assert not answers[2]["content"].startswith("Error:")
 
 
-def test_the_cap_can_stop_the_agent_in_the_middle_of_a_turn() -> None:
-    turn = llm_reply(("get_shortlist", {}), ("get_shortlist", {}), ("submit_inspection_plan", PLAN))
-    result, _ = _run([turn], max_tool_calls=2)
-    assert "cap of 2 tool calls" in (result.error or "")
-    # The two calls under the cap ran; the submission over it never reached the server.
-    assert [c.tool for c in result.tool_calls] == ["get_shortlist", "get_shortlist"]
-    assert result.decision.fell_back and result.decision.hulls == _fallback()
+def test_a_repeated_call_is_refused_and_the_day_still_ends_in_a_plan() -> None:
+    first = llm_reply(("get_shortlist", {}), ("get_shortlist", {}))
+    second = llm_reply(("get_shortlist", {}))
+    third = llm_reply(("submit_inspection_plan", PLAN))
+    result, client = _run([first, second, third])
+    assert result.error is None and not result.decision.fell_back
+    # Two executions then a refusal: the third identical call never reached
+    # the server, and the plan was submitted all the same.
+    assert [c.tool for c in result.tool_calls] == [
+        "get_shortlist",
+        "get_shortlist",
+        "submit_inspection_plan",
+    ]
+    steering = " ".join(
+        str(m["content"]) for m in client.requests[-1]["messages"] if m["role"] == "user"
+    )
+    assert "already called get_shortlist" in steering
+
+
+def test_the_last_call_is_kept_for_the_submission() -> None:
+    first = llm_reply(("get_shortlist", {}), ("get_timeline", {"imo": "9000002"}))
+    second = llm_reply(("get_shortlist", {"m": 3}))
+    third = llm_reply(("submit_inspection_plan", PLAN))
+    result, client = _run([first, second, third], max_tool_calls=3)
+    assert result.error is None and not result.decision.fell_back
+    # Two calls investigate, the third is the reserved submission slot; the
+    # call that would have broken the reserve was refused unspent.
+    assert [c.tool for c in result.tool_calls] == [
+        "get_shortlist",
+        "get_timeline",
+        "submit_inspection_plan",
+    ]
+    assert {tool["function"]["name"] for tool in client.requests[-1]["tools"]} == {
+        "submit_inspection_plan"
+    }
+    steering = " ".join(
+        str(m["content"]) for m in client.requests[-1]["messages"] if m["role"] == "user"
+    )
+    assert "only submit_inspection_plan is available now" in steering
 
 
 def test_a_reply_without_a_tool_call_gets_one_reminder() -> None:
@@ -197,7 +230,7 @@ def test_a_reply_without_a_tool_call_gets_one_reminder() -> None:
             {},
             "APIConnectionError",
         ),
-        ([llm_reply(("get_shortlist", {}))] * 3, {"max_tool_calls": 2}, "cap of 2 tool calls"),
+        ([llm_reply(("get_shortlist", {}))] * 3, {"max_tool_calls": 2}, "kept calling other tools"),
         ([llm_reply(content="no"), llm_reply(content="still no")], {}, "stopped twice"),
         ([llm_reply(content="...", finish_reason="length")], {}, "cut off by the token budget"),
         ([llm_reply(("get_shortlist", {}), model="another")], {}, "'another' answered"),
@@ -388,3 +421,57 @@ def test_overlapping_records_are_marked_for_the_model() -> None:
     hand_over = json.loads(resolver_messages(overlapping)[1]["content"])["hand_overs"][0]
     assert hand_over["overlap"] is True and hand_over["possible_move"] is False
 
+
+
+def test_a_tool_call_written_as_text_is_salvaged() -> None:
+    # gemma-4-E4B sometimes writes the chat-template call instead of a
+    # structured one; without salvage the day would fall back.
+    text = (
+        'Here is my plan. <|tool_call>call:submit_inspection_plan'
+        '{"items": [{"imo": "9000006", "reason": "quiet"}, '
+        '{"imo": "9000002", "reason": "detained"}]}<|/tool_call>'
+    )
+    result, _ = _run([llm_reply(content=text)])
+    assert result.error is None and not result.decision.fell_back
+    assert result.decision.hulls == ("9000006", "9000002")
+
+
+def test_text_that_only_looks_like_a_call_stays_text() -> None:
+    # Arguments that do not parse must not become a tool call.
+    bad = "<|tool_call>call:submit_inspection_plan{nope}<|/tool_call>"
+    result, _ = _run([llm_reply(content=bad), llm_reply(content="still nothing")])
+    assert result.error is not None and "stopped twice" in result.error
+
+
+def test_a_nested_plan_written_as_text_is_salvaged() -> None:
+    # The plan's items are nested objects; a brace scan must reach the last
+    # one, and a brace inside a reason must not end the object early.
+    text = (
+        '<|tool_call>call:submit_inspection_plan{"items": ['
+        '{"imo": "9000006", "reason": "quiet {no events}"}, '
+        '{"imo": "9000002", "reason": "detained"}]}'
+    )
+    result, _ = _run([llm_reply(content=text)])
+    assert result.error is None and result.decision.hulls == ("9000006", "9000002")
+
+
+def test_the_run_seed_reaches_the_model_and_is_recorded() -> None:
+    # Spec 6.1: one base seed per run derives the sampling seed, and the base
+    # seed is stored with the run. A constant 0 made every seed one stream.
+    unscoped = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
+    assert "seed" not in unscoped.request()
+    scoped = LLMSettings(
+        base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL, sampling_seed=2007
+    )
+    assert scoped.request()["seed"] == 2007
+
+
+def test_the_agent_client_retries_a_dropped_connection() -> None:
+    # A tunnel that drops for a few seconds cost a whole day in E20's first
+    # attempts, which the harness then recorded and skipped. Connection errors
+    # are retried; a server that answers with an error still fails at once.
+    from shifting_hulls.llm import CONNECT_RETRIES, async_client
+
+    settings = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
+    assert CONNECT_RETRIES >= 3
+    assert async_client(settings).max_retries == CONNECT_RETRIES

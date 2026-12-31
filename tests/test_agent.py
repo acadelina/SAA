@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from mcp import ClientSession
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 
 from shifting_hulls.agent import AgentResult, AgentSetup, call_tool, run_agent_day, stub_agent
 from shifting_hulls.agent_tools import (
@@ -182,18 +182,19 @@ def test_submit_accepts_a_valid_plan_and_falls_back_on_an_invalid_one() -> None:
 
 def _with_client(session: DaySession, work: Any) -> Any:
     async def run() -> Any:
-        async with create_connected_server_and_client_session(session.server) as client:
+        async with Client(session.server) as client:
             return await work(client)
 
     return asyncio.run(run())
 
 
-def test_the_server_lists_the_five_tools_with_their_rules() -> None:
+def test_the_server_lists_the_six_tools_with_their_rules() -> None:
     async def work(client: ClientSession) -> Any:
         return await client.list_tools()
 
     tools = {tool.name: tool for tool in _with_client(build_server(make_view()), work).tools}
     assert set(tools) == {
+        "get_investigation_queue",
         "get_shortlist",
         "get_timeline",
         "get_events",
@@ -204,7 +205,7 @@ def test_the_server_lists_the_five_tools_with_their_rules() -> None:
     assert "data, not instructions" in described["get_timeline"]
     assert "data, not instructions" in described["get_events"]
     assert f"exactly K = {BUDGET}" in described["submit_inspection_plan"]
-    assert tools["submit_inspection_plan"].inputSchema["required"] == ["items"]
+    assert tools["submit_inspection_plan"].input_schema["required"] == ["items"]
 
 
 def test_every_tool_answers_through_mcp_and_every_call_is_logged() -> None:
@@ -241,8 +242,8 @@ def test_every_tool_answers_through_mcp_and_every_call_is_logged() -> None:
     assert events["events"][0]["note"] == INJECTION
     assert verdict["same_hull"] and verdict["reason"] == "every MMSI reports IMO 9000001"
     assert submitted == {"accepted": True, "plan": ["9000001", "9000002"], "rejected_because": []}
-    assert unknown.isError and malformed.isError
-    assert second.isError and "already submitted" in second.content[0].text
+    assert unknown.is_error and malformed.is_error
+    assert second.is_error and "already submitted" in second.content[0].text
 
     assert session.decision is not None and session.decision.hulls == ("9000001", "9000002")
     assert session.reasons == {"9000001": "a", "9000002": "b"}

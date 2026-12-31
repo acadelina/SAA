@@ -56,7 +56,7 @@ import argparse
 import logging
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 import psycopg
@@ -277,7 +277,7 @@ def main() -> None:
     setup = STUB_AGENT
     if args.method == AGENT_METHOD:
         try:
-            setup = llm_agent_setup(LLMSettings.from_env())
+            setup = llm_agent_setup(replace(LLMSettings.from_env(), sampling_seed=args.seed))
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
 

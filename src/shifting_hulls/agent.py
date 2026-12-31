@@ -2,7 +2,7 @@
 
 An agent is an async callable ``agent(session, budget)`` that works only
 through the tools of ``shifting_hulls.mcp_server`` on an MCP
-``ClientSession``. :func:`run_agent_day` builds the day's server, connects the
+``Client``. :func:`run_agent_day` builds the day's server, connects the
 agent to it in memory, runs it under a wall-clock deadline
 (:data:`DEFAULT_TIMEOUT_SECONDS`), and returns an :class:`AgentResult`. If the
 agent submitted no valid plan (it submitted nothing, raised, ran out of time,
@@ -31,8 +31,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from mcp import ClientSession
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 from mcp.types import TextContent
 
 from shifting_hulls.agent_tools import DEFAULT_SHORTLIST, DayView, ToolCall
@@ -43,7 +42,7 @@ from shifting_hulls.resolver import track_match
 logger = logging.getLogger(__name__)
 
 #: A decision agent: works through the tools on ``session`` to plan ``budget`` hulls.
-Agent = Callable[[ClientSession, int], Awaitable[None]]
+Agent = Callable[[Client, int], Awaitable[None]]
 
 #: The wall-clock seconds one agent day may take before it is stopped and falls
 #: back (D32). At the 25 to 55 s per model turn measured with qwen3-8b in the
@@ -79,23 +78,23 @@ class AgentResult:
 
 
 async def call_tool(
-    session: ClientSession, tool: str, arguments: dict[str, Any] | None = None
+    session: Client, tool: str, arguments: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Call ``tool`` and return its JSON result; raise :class:`ToolCallError` on an error."""
     result = await session.call_tool(tool, arguments or {})
     text = "".join(block.text for block in result.content if isinstance(block, TextContent))
-    if result.isError:
+    if result.is_error:
         raise ToolCallError(f"{tool}: {text}")
-    if result.structuredContent is None:
+    if result.structured_content is None:
         raise ToolCallError(f"{tool}: returned no JSON result")
-    return result.structuredContent
+    return result.structured_content
 
 
 async def _drive(
     session: DaySession, agent: Agent, budget: int, timeout_seconds: float
 ) -> str | None:
     """Run ``agent`` against ``session``'s server; return why it failed, or ``None``."""
-    async with create_connected_server_and_client_session(session.server) as client:
+    async with Client(session.server) as client:
         try:
             async with asyncio.timeout(timeout_seconds):
                 await agent(client, budget)
@@ -137,7 +136,7 @@ def run_agent_day(
     )
 
 
-async def stub_agent(session: ClientSession, budget: int) -> None:
+async def stub_agent(session: Client, budget: int) -> None:
     """Submit the scorer's top ``budget`` eligible hulls, each with its score as the reason."""
     m = DEFAULT_SHORTLIST
     while True:

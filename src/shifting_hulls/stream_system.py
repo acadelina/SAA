@@ -46,6 +46,7 @@ from shifting_hulls.agent import (
 )
 from shifting_hulls.agent_tools import day_view_from_store
 from shifting_hulls.baselines import RankedHull, pick_random
+from shifting_hulls.exploration import explore_score
 from shifting_hulls.features import Features, StreamFeatureStore
 from shifting_hulls.plan_validator import DEFAULT_LIVENESS_DAYS, eligible_top_k
 from shifting_hulls.plans import plan_id_for
@@ -58,9 +59,29 @@ AGENT_METHODS: dict[str, AgentSetup | None] = {
     "stub_agent": STUB_AGENT,
     "agent": None,
 }
-METHODS = ("churn_rule", "random", "scorer", *AGENT_METHODS)
+#: A deterministic method that blends the scorer with the evidence it cannot
+#: see. It is the headroom probe of E19: whatever it cannot win, no agent
+#: reading the same channels can win either, because it applies that evidence
+#: directly and without noise.
+COMPLIANCE_METHOD = "compliance_rule"
+METHODS = ("churn_rule", "random", "scorer", COMPLIANCE_METHOD, *AGENT_METHODS)
 #: Methods that plan from the scorer's ranking and so need a scorer.
-SCORER_METHODS = ("scorer", *AGENT_METHODS)
+SCORER_METHODS = ("scorer", COMPLIANCE_METHOD, *AGENT_METHODS)
+
+#: How far the compliance blend may lift a hull above its scorer rank: the
+#: exploration score spans 0 to 1, so this is the same weight the agent's
+#: investigation queue uses (D36).
+COMPLIANCE_WEIGHT = 0.5
+
+
+def _median(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
 
 
 def rank_by_churn_features(features: Features) -> list[RankedHull]:
@@ -132,7 +153,25 @@ class StreamSystem:
         if self.method == "churn_rule":
             return rank_by_churn_features(features)
         assert self.scorer is not None
-        return self.scorer.rank(features)
+        ranked = self.scorer.rank(features)
+        if self.method != COMPLIANCE_METHOD:
+            return ranked
+        churn = _median([float(f.get("churn_per_year", 0.0) or 0.0) for f in features.values()])
+        silence = _median(
+            [float(f.get("longest_silence_hours_7d", 0.0) or 0.0) for f in features.values()]
+        )
+        blended = [
+            RankedHull(
+                hull.imo,
+                hull.score
+                + COMPLIANCE_WEIGHT
+                * explore_score(
+                    features[hull.imo], churn_median=churn, silence_median=silence
+                ),
+            )
+            for hull in ranked
+        ]
+        return sorted(blended, key=lambda hull: (-hull.score, hull.imo))
 
     def decide(self, day: int) -> tuple[str, Sequence[str]] | None:
         """The plan for ``day``, or ``None`` when fewer than K eligible hulls are known."""
