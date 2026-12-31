@@ -70,8 +70,9 @@ CREATE TABLE IF NOT EXISTS quarantine (
     PRIMARY KEY (stream, message_id)
 );
 
--- One row per daily decision. method identifies which ranker produced it
--- (e.g. 'churn_rule' for the crude Week 2 scorer, later 'scorer' or 'agent').
+-- One row per daily decision. method identifies which ranker produced it:
+-- 'churn_rule' (the crude Week 2 baseline), 'random', 'scorer' (the risk
+-- scorer) or 'stub_agent' (the stub agent, through the MCP tools).
 CREATE TABLE IF NOT EXISTS plans (
     plan_id TEXT PRIMARY KEY,
     day INTEGER NOT NULL,
@@ -86,7 +87,10 @@ CREATE TABLE IF NOT EXISTS plans (
 -- in its place (docs/specs/simulation_rules.md 1.3), or 'short' for a fallback
 -- that could not be filled to K and was not executed. detail holds a rejected
 -- plan's items and the validator's reasons, or the plan id a fallback
--- replaces. Added with ALTER so an existing database picks them up too.
+-- replaces. An agent method's plan, accepted or rejected, also records the
+-- agent's error ('agent_error'), if any, and for the LLM agent the model and
+-- prompt versions that made it. Added with ALTER so an existing database
+-- picks them up too.
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'accepted';
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS detail JSONB;
 -- Dropped and re-added so a rerun of this file, or a later change to the
@@ -103,6 +107,28 @@ CREATE TABLE IF NOT EXISTS plan_items (
     reason TEXT,
     PRIMARY KEY (plan_id, imo)
 );
+
+-- Every tool call an agent method made on a day, in order, as the MCP tool
+-- server received it (shifting_hulls.mcp_server): the arguments as sent, the
+-- tool's JSON output (null on an error), whether it succeeded, the error if
+-- not, and the server-side latency. plan_id is the plan executed that day (or
+-- the short fallback). Written only with a freshly inserted plan, so a rerun
+-- of a stored day adds nothing.
+CREATE TABLE IF NOT EXISTS agent_tool_calls (
+    day INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    plan_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    arguments JSONB NOT NULL,
+    ok BOOLEAN NOT NULL,
+    error TEXT,
+    latency_ms DOUBLE PRECISION NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (day, method, seq)
+);
+-- Added with ALTER so a database created before the column picks it up too.
+ALTER TABLE agent_tool_calls ADD COLUMN IF NOT EXISTS result JSONB;
 
 CREATE INDEX IF NOT EXISTS raw_messages_received_at_idx ON raw_messages (received_at);
 CREATE INDEX IF NOT EXISTS clean_ais_mmsi_ts_idx ON clean_ais (mmsi, ts);

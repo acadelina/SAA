@@ -1,10 +1,13 @@
-"""Test doubles for the consumer's Redis and storage interfaces."""
+"""Test doubles for the consumer's Redis and storage interfaces, and for the LLM."""
 
 from __future__ import annotations
 
+import copy
+import json
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from shifting_hulls.interfaces import (
@@ -142,3 +145,88 @@ class FakeStore:
 
     def close(self) -> None:
         pass
+
+
+# -- The LLM ---------------------------------------------------------------------
+
+#: The model id the fake LLM answers as, and the settings that ask for it.
+FAKE_MODEL = "fake-model"
+
+
+def llm_reply(
+    *calls: tuple[str, Any],
+    content: str = "",
+    finish_reason: str | None = None,
+    model: str = FAKE_MODEL,
+) -> SimpleNamespace:
+    """A chat completion with the given ``(tool, arguments)`` calls; a str is sent as is."""
+    tool_calls = [
+        SimpleNamespace(
+            id=f"call-{number}",
+            type="function",
+            function=SimpleNamespace(
+                name=name,
+                arguments=arguments if isinstance(arguments, str) else json.dumps(arguments),
+            ),
+        )
+        for number, (name, arguments) in enumerate(calls, start=1)
+    ]
+    message = SimpleNamespace(content=content, tool_calls=tool_calls or None)
+    finish = finish_reason or ("tool_calls" if tool_calls else "stop")
+    choice = SimpleNamespace(message=message, finish_reason=finish)
+    return SimpleNamespace(model=model, choices=[choice], usage=None)
+
+
+class FakeChatCompletions:
+    """Plays back scripted replies (or raises scripted errors) and keeps every request."""
+
+    def __init__(self, replies: Sequence[Any]) -> None:
+        self.replies = list(replies)
+        self.requests: list[dict[str, Any]] = []
+
+    def _next(self, request: dict[str, Any]) -> Any:
+        self.requests.append(copy.deepcopy(request))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply(request) if callable(reply) else reply
+
+
+class FakeAsyncLLM(FakeChatCompletions):
+    """An ``AsyncOpenAI`` stand-in: ``client.chat.completions.create`` is async."""
+
+    def __init__(self, replies: Sequence[Any]) -> None:
+        super().__init__(replies)
+        self.chat = SimpleNamespace(completions=self)
+
+    async def create(self, **request: Any) -> Any:
+        return self._next(request)
+
+
+class FakeSyncLLM(FakeChatCompletions):
+    """An ``OpenAI`` stand-in."""
+
+    def __init__(self, replies: Sequence[Any]) -> None:
+        super().__init__(replies)
+        self.chat = SimpleNamespace(completions=self)
+
+    def create(self, **request: Any) -> Any:
+        return self._next(request)
+
+
+def shortlist_then_top_k(request: dict[str, Any]) -> SimpleNamespace:
+    """A model that reads the shortlist and submits its first K eligible hulls.
+
+    Asks for the shortlist when no tool has answered yet; its plans therefore
+    equal the scorer's, like the stub agent's.
+    """
+    last = request["messages"][-1]
+    if last["role"] != "tool":
+        return llm_reply(("get_shortlist", {"m": 1000, "eligible_only": True}))
+    shortlist = json.loads(last["content"])
+    items = [
+        {"imo": hull["imo"], "reason": f"rank {hull['rank']}"}
+        for hull in shortlist["hulls"]
+        if hull["eligible"]
+    ][: shortlist["budget"]]
+    return llm_reply(("submit_inspection_plan", {"items": items}))

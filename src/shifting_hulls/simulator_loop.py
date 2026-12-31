@@ -77,6 +77,10 @@ class StreamRun:
     #: Hidden truth, for evaluation only (like ``day_counts``): the IMOs of
     #: every shadow hull of the run. Never passed to ``decide``.
     shadow_imos: frozenset[str] = frozenset()
+    #: Hidden truth, for evaluation only: the day each hull of the run entered
+    #: (0 for the day-0 fleet), for new-hull yield and post-replacement catch
+    #: time. Never passed to ``decide``.
+    entry_days: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -165,4 +169,5 @@ def run_streams(
         unpublished_compliance=len(compliance.queued),
         skipped_days=tuple(skipped),
         shadow_imos=world.shadow_imos(),
+        entry_days=world.entry_days(),
     )

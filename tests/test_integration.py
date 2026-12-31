@@ -22,18 +22,26 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import httpx
 import psycopg
 import pytest
 import redis
+from mcp import ClientSession
+from openai import APIConnectionError
 
+from shifting_hulls.agent import AgentSetup, call_tool, stub_agent
 from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.consumer import RedisStreamSource, process_message, run_consumer
-from shifting_hulls.features import StreamFeatureStore, load_features
+from shifting_hulls.features import StreamFeatureStore, load_events, load_features, load_groups
 from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
+from shifting_hulls.llm import LLMSettings
+from shifting_hulls.llm_agent import make_llm_agent
 from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
 from shifting_hulls.plans import PlanConflict, ShortPlanError, write_plan
+from shifting_hulls.prompts import AGENT_PROMPT_VERSION
 from shifting_hulls.schemas import STREAMS
 from shifting_hulls.scorer import (
     RiskScorer,
@@ -46,6 +54,7 @@ from shifting_hulls.simulator_config import SimulatorConfig
 from shifting_hulls.simulator_loop import RecordingPublisher, run_streams
 from shifting_hulls.stores import PostgresStore
 from shifting_hulls.stream_system import StreamSystem
+from tests.fakes import FAKE_MODEL, FakeAsyncLLM, shortlist_then_top_k
 from tests.test_schemas import ais_payload, compliance_payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "pipeline"))
@@ -265,7 +274,7 @@ def db(services: Services) -> Iterator[psycopg.Connection]:
     connection = psycopg.connect(services.postgres_dsn, autocommit=True)
     connection.execute(
         "TRUNCATE raw_messages, clean_ais, clean_compliance, "
-        "clean_results, quarantine, plan_items, plans"
+        "clean_results, quarantine, plan_items, plans, agent_tool_calls"
     )
     try:
         yield connection
@@ -834,7 +843,13 @@ def test_the_loop_carries_all_three_streams_to_the_database(
     request: pytest.FixtureRequest,
 ) -> None:
     """Acceptance: simulator to consumer to database, row counts per stream."""
-    scorer = request.getfixturevalue("loop_scorer") if method == "scorer" else None
+    scored = method in run_loop.SCORED_METHODS
+    scorer = request.getfixturevalue("loop_scorer") if scored else None
+    agent = None
+    if method == "agent":
+        settings = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
+        fake = FakeAsyncLLM([shortlist_then_top_k] * 2 * LOOP_DAYS)
+        agent = AgentSetup(make_llm_agent(settings, fake))  # type: ignore[arg-type]
     run = run_loop.run_loop(
         1001,
         LOOP_CONFIG,
@@ -843,6 +858,7 @@ def test_the_loop_carries_all_three_streams_to_the_database(
         services.redis_url,
         services.postgres_dsn,
         scorer=scorer,
+        agent=agent,
     )
 
     stored = {
@@ -998,6 +1014,9 @@ def test_sql_and_in_process_features_plans_and_labels_agree(
     store = _store_from_redis(redis_client)
     for day in range(days + 1):
         assert _same(load_features(db, day), store.features(day)), day
+        # And the aggregates the agent's tools read: fixes, last seen, event times.
+        assert set(load_groups(db, day)) == set(store.groups(day)), day
+        assert set(load_events(db, day)) == set(store.events(day)), day
 
     # The in-process system makes the same plans from the same records.
     system = StreamSystem(
@@ -1060,6 +1079,140 @@ def test_the_scorer_loop_can_retrain_from_the_database(
     assert not run.skipped_days
     reasons = db.execute("SELECT DISTINCT reason LIKE '%%risk score' FROM plan_items").fetchall()
     assert reasons == [(True,)]
+
+
+def test_the_stub_agent_loop_plans_like_the_scorer_and_logs_its_tool_calls(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+    loop_scorer: RiskScorer,
+) -> None:
+    """Acceptance for issue #22: the stub agent plans through the MCP tools from PostgreSQL."""
+    run = run_loop.run_loop(
+        1001,
+        LOOP_CONFIG,
+        LOOP_DAYS,
+        "stub_agent",
+        services.redis_url,
+        services.postgres_dsn,
+        scorer=loop_scorer,
+    )
+    assert not run.skipped_days
+
+    # The same plans as the scorer makes in process from the same records.
+    system = StreamSystem(
+        "scorer",
+        1001,
+        LOOP_CONFIG.inspection_budget,
+        LOOP_CONFIG.clean_cooldown_days,
+        scorer=loop_scorer,
+    )
+    scored = run_streams(1001, LOOP_CONFIG, LOOP_DAYS, system, system.decide)
+    assert sorted((r.day, r.imo) for r in run.results) == sorted(
+        (r.day, r.imo) for r in scored.results
+    )
+
+    # Every executed item carries the agent's reason.
+    items = db.execute(
+        "SELECT p.status, i.reason FROM plans p JOIN plan_items i USING (plan_id)"
+    ).fetchall()
+    assert len(items) == LOOP_DAYS * LOOP_CONFIG.inspection_budget
+    assert {status for status, _ in items} == {"accepted"}
+    assert all(reason.startswith("risk score ") for _, reason in items)
+
+    calls = db.execute(
+        "SELECT day, seq, tool, ok, error, plan_id, arguments, latency_ms, result "
+        "FROM agent_tool_calls ORDER BY day, seq"
+    ).fetchall()
+    assert [(c[0], c[1], c[2], c[3], c[4]) for c in calls] == [
+        (day, seq, tool, True, None)
+        for day in range(LOOP_DAYS)
+        for seq, tool in ((1, "get_shortlist"), (2, "submit_inspection_plan"))
+    ]
+    assert all(c[5] == f"p-{c[0]:04d}-stub_agent" and c[7] >= 0 for c in calls)
+    submitted = [c[6]["items"] for c in calls if c[2] == "submit_inspection_plan"]
+    assert all(len(items) == LOOP_CONFIG.inspection_budget for items in submitted)
+    assert all(c[8]["accepted"] for c in calls if c[2] == "submit_inspection_plan")
+    assert all(c[8]["day"] == c[0] for c in calls if c[2] == "get_shortlist")
+
+    # Rerunning a stored day with an identical plan writes nothing new, even
+    # though this run's agent makes a different sequence of calls.
+    async def chatty(session: ClientSession, budget: int) -> None:
+        await call_tool(session, "get_shortlist", {"m": 1})
+        await stub_agent(session, budget)
+
+    def snapshot() -> tuple[list[Any], list[Any]]:
+        stored_items = db.execute(
+            "SELECT plan_id, rank, imo, reason FROM plan_items ORDER BY plan_id, rank"
+        ).fetchall()
+        stored_calls = db.execute(
+            "SELECT day, method, seq, tool FROM agent_tool_calls ORDER BY day, method, seq"
+        ).fetchall()
+        return stored_items, stored_calls
+
+    before = snapshot()
+    budget, cooldown = LOOP_CONFIG.inspection_budget, LOOP_CONFIG.clean_cooldown_days
+    rerun = run_day.plan_agent_day(
+        db, 0, budget, cooldown, loop_scorer, setup=AgentSetup(chatty)
+    )
+    assert rerun.plan_id == "p-0000-stub_agent"
+    assert snapshot() == before
+
+    # An error after a valid submission keeps the plan and lands in its detail.
+    async def fails_after(session: ClientSession, budget: int) -> None:
+        await stub_agent(session, budget)
+        raise RuntimeError("lost the connection")
+
+    failed = run_day.plan_agent_day(
+        db, 1, budget, cooldown, loop_scorer, method="failing_agent", setup=AgentSetup(fails_after)
+    )
+    assert db.execute(
+        "SELECT status, detail FROM plans WHERE plan_id = %s", (failed.plan_id,)
+    ).fetchone() == (
+        "accepted",
+        {"agent_error": "the agent failed: RuntimeError: lost the connection"},
+    )
+    assert db.execute(
+        "SELECT count(*) FROM agent_tool_calls WHERE method = 'failing_agent'"
+    ).fetchone() == (2,)
+
+
+def test_the_llm_agent_loop_records_its_model_and_falls_back_when_the_model_is_down(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+    loop_scorer: RiskScorer,
+) -> None:
+    """Issue #23: the agent method from PostgreSQL, with a fake LLM that is down on day 1."""
+    down = APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:9/v1"))
+    # Day 0: shortlist, submit. Day 1: the server is down. Day 2 on: shortlist, submit.
+    replies = [shortlist_then_top_k] * 2 + [down] + [shortlist_then_top_k] * 2 * LOOP_DAYS
+    settings = LLMSettings(base_url="http://127.0.0.1:9/v1", model=FAKE_MODEL)
+    plan_detail = {"model": FAKE_MODEL, "agent_prompt": AGENT_PROMPT_VERSION}
+    setup = AgentSetup(make_llm_agent(settings, FakeAsyncLLM(replies)), plan_detail=plan_detail)  # type: ignore[arg-type]
+    run = run_loop.run_loop(
+        1001,
+        LOOP_CONFIG,
+        LOOP_DAYS,
+        "agent",
+        services.redis_url,
+        services.postgres_dsn,
+        scorer=loop_scorer,
+        agent=setup,
+    )
+    assert not run.skipped_days
+    plans = db.execute("SELECT day, plan_id, status, detail FROM plans ORDER BY plan_id").fetchall()
+    by_day = {(day, status): (plan_id, detail) for day, plan_id, status, detail in plans}
+    assert by_day[(0, "accepted")] == ("p-0000-agent", plan_detail)
+    rejected = by_day[(1, "rejected")][1]
+    assert rejected["proposed"] == [] and "APIConnectionError" in rejected["reasons"][0]
+    assert rejected["model"] == FAKE_MODEL
+    assert by_day[(1, "fallback")][0] == "p-0001-agent-fallback"
+    # Whatever the model did, every day executed exactly K hulls.
+    assert all(
+        sum(r.day == day for r in run.results) == LOOP_CONFIG.inspection_budget
+        for day in range(LOOP_DAYS)
+    )
 
 
 #: The latency check: one day of the default fleet at the configured AIS rate.

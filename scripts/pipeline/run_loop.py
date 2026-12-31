@@ -20,7 +20,14 @@ Section 6) or ``scorer`` (the risk scorer saved by
 features from the clean tables). The scorer is frozen; with
 ``--retrain-day 15`` it is retrained on that day on its training rows plus the
 run's own outcomes stored so far, the drift condition of plan Section 5. A
-scorer refuses a seed it was trained on.
+scorer refuses a seed it was trained on. ``stub_agent`` plans through the
+agent's MCP tools with the stub agent (``run_day.plan_agent_day``), on the
+scorer's ranking (``--model``); its reasons go to ``plan_items.reason`` and
+every tool call to ``agent_tool_calls``. ``agent`` does the same with the LLM
+agent and the LLM resolver (``shifting_hulls.llm_agent``) on the LLM set by
+``VLLM_BASE_URL`` and ``VLLM_MODEL``, and records the model and prompt
+versions in ``plans.detail``; a day it submits no valid plan (the model server
+is down, too many tool calls, an invalid plan) executes the scorer's top-K.
 
 The database and the Redis streams must start empty: the tables have no
 column for the seed or the run, so two runs in one database would mix. Use
@@ -30,9 +37,13 @@ seed; the script refuses to start otherwise.
 Usage:
     python -I scripts/pipeline/run_loop.py --seed 1001 --days 30 --method churn_rule
     python -I scripts/pipeline/run_loop.py --seed 2001 --method scorer --model models/scorer-dev.txt
+    python -I scripts/pipeline/run_loop.py --seed 2001 --method stub_agent \
+        --model models/scorer-dev.txt
+    python -I scripts/pipeline/run_loop.py --seed 2001 --method agent --model models/scorer-dev.txt
 
 Reads DATABASE_URL and REDIS_URL from the environment, or pass
---database-url and --redis-url.
+--database-url and --redis-url; ``--method agent`` also reads the VLLM_*
+settings (see .env.example).
 """
 
 from __future__ import annotations
@@ -50,8 +61,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_day  # noqa: E402
 
+from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, STUB_AGENT, AgentSetup  # noqa: E402
 from shifting_hulls.baselines import pick_random  # noqa: E402
 from shifting_hulls.consumer import Consumer, RedisStreamSource  # noqa: E402
+from shifting_hulls.llm import LLMSettings  # noqa: E402
+from shifting_hulls.llm_agent import llm_agent_setup  # noqa: E402
 from shifting_hulls.plan_validator import (  # noqa: E402
     decide_plan,
     load_identities,
@@ -72,9 +86,20 @@ from shifting_hulls.stores import PostgresStore  # noqa: E402
 
 logger = logging.getLogger("run_loop")
 
-METHODS = ("churn_rule", "random", "scorer")
+METHODS = ("churn_rule", "random", "scorer", "stub_agent", "agent")
+#: The methods that plan through the agent's MCP tools.
+AGENT_METHODS = ("stub_agent", "agent")
+#: The methods that rank with the risk scorer, so need ``--model``.
+SCORED_METHODS = ("scorer", *AGENT_METHODS)
 
-_TABLES = ("clean_ais", "clean_compliance", "clean_results", "plans", "quarantine")
+_TABLES = (
+    "clean_ais",
+    "clean_compliance",
+    "clean_results",
+    "plans",
+    "quarantine",
+    "agent_tool_calls",
+)
 
 #: Seconds a stream read may wait for Redis. The consumer service's 5 s
 #: default is there to notice a dead connection quickly; this loop is a batch
@@ -146,6 +171,38 @@ def scorer_decider(
     return decide
 
 
+def agent_decider(
+    conn: psycopg.Connection,
+    config: SimulatorConfig,
+    seed: int,
+    scorer: RiskScorer,
+    method: str = "stub_agent",
+    setup: AgentSetup = STUB_AGENT,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> Decide:
+    """An agent's plan for each day, through the MCP tools, from the database."""
+    scorer.check_unseen(seed)
+
+    def decide(day: int) -> Plan | None:
+        try:
+            result = run_day.plan_agent_day(
+                conn,
+                day,
+                config.inspection_budget,
+                config.clean_cooldown_days,
+                scorer,
+                method=method,
+                setup=setup,
+                timeout_seconds=timeout_seconds,
+            )
+        except ShortPlanError as error:
+            logger.warning("%s", error)
+            return None
+        return result.plan_id, result.decision.hulls
+
+    return decide
+
+
 def random_decider(conn: psycopg.Connection, config: SimulatorConfig, seed: int) -> Decide:
     """The random picker over the eligible hulls stored before the day."""
     rng = derive_rng(seed, "random-picker", 0)
@@ -204,14 +261,23 @@ def run_loop(
     *,
     scorer: RiskScorer | None = None,
     retrain_day: int | None = None,
+    agent: AgentSetup | None = None,
+    agent_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> StreamRun:
-    """Run the loop and return what it published; raise if storage is not empty."""
+    """Run the loop and return what it published; raise if storage is not empty.
+
+    ``agent`` is the ``agent`` method's setup (``llm_agent_setup``); the
+    ``stub_agent`` method uses the stub. An agent day that takes longer than
+    ``agent_timeout_seconds`` falls back to the scorer's top-K.
+    """
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}, got {method!r}")
-    if (method == "scorer") != (scorer is not None):
-        raise ValueError("a scorer is needed for the scorer method, and only for it")
+    if (method in SCORED_METHODS) != (scorer is not None):
+        raise ValueError(f"a scorer is needed for the methods {SCORED_METHODS}, and only for them")
     if retrain_day is not None and method != "scorer":
         raise ValueError("only the scorer method can be retrained")
+    if (method == "agent") != (agent is not None):
+        raise ValueError("the agent method needs an agent setup, and only it takes one")
     client: redis.Redis = redis.Redis.from_url(redis_url, decode_responses=True)
     publisher = RedisStreamPublisher(redis_url)
     source = RedisStreamSource(
@@ -228,7 +294,18 @@ def run_loop(
                     "a run needs an empty database and empty streams: " + "; ".join(problems)
                 )
             consumer = Consumer(source, store)
-            if scorer is not None:
+            if method in AGENT_METHODS:
+                assert scorer is not None
+                decide = agent_decider(
+                    conn,
+                    config,
+                    seed,
+                    scorer,
+                    method,
+                    agent or STUB_AGENT,
+                    agent_timeout_seconds,
+                )
+            elif scorer is not None:
                 decide = scorer_decider(conn, config, seed, scorer, retrain_day)
             elif method == "churn_rule":
                 decide = churn_rule_decider(conn, config)
@@ -250,14 +327,27 @@ def main() -> None:
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    # The MCP SDK and the HTTP client log every request at INFO; an agent day
+    # makes several.
+    for noisy in ("mcp", "httpx"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, required=True, help="run seed")
     parser.add_argument("--days", type=int, default=30, help="simulated days (default 30)")
     parser.add_argument("--method", choices=METHODS, default="churn_rule")
     parser.add_argument("--config", default=None, help="path to a simulator YAML config")
-    parser.add_argument("--model", default=None, help="scorer model file (--method scorer)")
+    parser.add_argument(
+        "--model", default=None, help="scorer model file (--method scorer, stub_agent or agent)"
+    )
     parser.add_argument(
         "--retrain-day", type=int, default=None, help="retrain the scorer on this day (drift)"
+    )
+    parser.add_argument(
+        "--agent-timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help=f"seconds an agent day may take before it falls back "
+        f"(default {DEFAULT_TIMEOUT_SECONDS:g})",
     )
     parser.add_argument(
         "--redis-url", default=os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
@@ -270,8 +360,17 @@ def main() -> None:
         raise SystemExit(
             "DATABASE_URL is not set (copy .env.example to .env, or pass --database-url)"
         )
-    if args.method == "scorer" and not args.model:
-        raise SystemExit("--method scorer needs --model (see scripts/analysis/measure_scorer.py)")
+    if args.method in SCORED_METHODS and not args.model:
+        raise SystemExit(
+            f"--method {args.method} needs --model (see scripts/analysis/measure_scorer.py)"
+        )
+
+    agent = None
+    if args.method == "agent":
+        try:
+            agent = llm_agent_setup(LLMSettings.from_env())
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
 
     try:
         run = run_loop(
@@ -281,8 +380,10 @@ def main() -> None:
             args.method,
             args.redis_url,
             args.database_url,
-            scorer=RiskScorer.load(args.model) if args.method == "scorer" else None,
+            scorer=RiskScorer.load(args.model) if args.method in SCORED_METHODS else None,
             retrain_day=args.retrain_day,
+            agent=agent,
+            agent_timeout_seconds=args.agent_timeout,
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc
