@@ -1,4 +1,4 @@
-"""The agent's tools, the MCP tool server, run_agent_day and the stub agent (issue #22)."""
+"""The agent's tools, the MCP tool server, run_agent_day and the stub agent."""
 
 from __future__ import annotations
 

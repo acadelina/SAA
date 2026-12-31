@@ -130,6 +130,18 @@ CREATE TABLE IF NOT EXISTS agent_tool_calls (
 -- Added with ALTER so a database created before the column picks it up too.
 ALTER TABLE agent_tool_calls ADD COLUMN IF NOT EXISTS result JSONB;
 
+-- The registry of scorer versions (shifting_hulls.model_store): where each
+-- version's file is, what it was trained on, and which one is current. The
+-- daily scripts load the current version when --model is not given.
+CREATE TABLE IF NOT EXISTS models (
+    version TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    info JSONB NOT NULL,
+    is_current BOOLEAN NOT NULL DEFAULT false,
+    registered_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS models_one_current_idx ON models (is_current) WHERE is_current;
+
 CREATE INDEX IF NOT EXISTS raw_messages_received_at_idx ON raw_messages (received_at);
 CREATE INDEX IF NOT EXISTS clean_ais_mmsi_ts_idx ON clean_ais (mmsi, ts);
 CREATE INDEX IF NOT EXISTS clean_ais_imo_idx ON clean_ais (imo);

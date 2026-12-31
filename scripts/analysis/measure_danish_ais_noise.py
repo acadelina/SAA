@@ -27,7 +27,7 @@ Usage:
 
 The text summary always goes to stdout. ``--json PATH`` also writes every
 number in machine-readable form, plus the sorted list of gap lengths and one
-record per hull-day, for fitting a simulator gap model (issue #14).
+record per hull-day, for fitting a simulator gap model.
 
 What is measured, and the definitions used (the plan does not pin these
 down, so they are fixed here rather than left implicit):
@@ -71,8 +71,7 @@ down, so they are fixed here rather than left implicit):
   to it and back, so a large jump that lands within 1 km of where the
   previous large jump started is counted as a return, and large jumps
   minus returns is the number of displaced-position events. The distance
-  of every jump is kept, for fitting the simulator's jump model (issue
-  #14).
+  of every jump is kept, for fitting the simulator's jump model.
 * Rates. Gap and jump rates are reported per transition actually examined
   (a pair of consecutive same-MMSI vessel reports with valid fixes and a
   forward-moving timestamp; for jumps, also at most six hours apart) and,

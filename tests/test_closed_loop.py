@@ -3,8 +3,8 @@
 ``scripts/analysis/check_simulator_design.py`` computes the random baseline
 from a bare model of the rules over 200 runs of 30 days: 1.12 catches per day
 at a 7-day cooldown with shadow replacement only, and 1.09 with the matched
-clean turnover that is now the default (spec 1.2 as changed on 13 Dec 2026,
-proposed; 1.30 and 1.43 at a 30-day cooldown). Here the same picker runs on
+clean turnover that is now the default (spec 1.2;
+1.30 and 1.43 at a 30-day cooldown). Here the same picker runs on
 the real simulator, through the validator, with eligibility taken from the
 system's own ledger, on the development seeds (Section 6.1: evaluation seeds
 are kept for reported results).
@@ -183,7 +183,7 @@ def test_without_turnover_the_newcomer_picker_finds_the_shadow_hulls() -> None:
 
 
 def test_a_retired_clean_hull_is_inspected_clean_until_its_silence_shows() -> None:
-    """D12: within the liveness window the slot is used; after it, the plan is invalid."""
+    """Within the liveness window the slot is used; after it, the plan is invalid."""
     gone: list[str] = []
     day_zero: list[str] = []
 

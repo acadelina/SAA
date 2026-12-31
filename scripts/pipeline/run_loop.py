@@ -5,7 +5,7 @@ AIS, compliance and inspection-result streams to Redis. Before every
 decision, an in-process ingestion consumer drains the streams into
 PostgreSQL, and the day's plan is made from the database only, exactly as
 ``run_day.py`` makes it: from rows dated before the day, with eligibility from
-stored results and AIS liveness (``load_ledger`` with ``before``), through
+stored results and AIS liveness (``agent_tools.load_day_view``), through
 the plan validator, and logged in ``plans``. The plan then goes back to the
 simulator, which inspects it and publishes the results. When fewer than K
 eligible hulls are known, the validator logs a ``short`` plan and raises
@@ -52,6 +52,7 @@ import argparse
 import logging
 import os
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -63,15 +64,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_day  # noqa: E402
 
 from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, STUB_AGENT, AgentSetup  # noqa: E402
-from shifting_hulls.baselines import pick_random  # noqa: E402
+from shifting_hulls.agent_tools import load_day_view  # noqa: E402
+from shifting_hulls.baselines import RankedHull, pick_random  # noqa: E402
 from shifting_hulls.consumer import Consumer, RedisStreamSource  # noqa: E402
 from shifting_hulls.llm import LLMSettings  # noqa: E402
 from shifting_hulls.llm_agent import llm_agent_setup  # noqa: E402
-from shifting_hulls.plan_validator import (  # noqa: E402
-    decide_plan,
-    load_identities,
-    load_ledger,
-)
+from shifting_hulls.model_store import open_scorer  # noqa: E402
 from shifting_hulls.plans import (  # noqa: E402
     SCORER_SCORE_LABEL,
     ShortPlanError,
@@ -90,7 +88,7 @@ logger = logging.getLogger("run_loop")
 METHODS = ("churn_rule", "random", "scorer", "stub_agent", "agent")
 #: The methods that plan through the agent's MCP tools.
 AGENT_METHODS = ("stub_agent", "agent")
-#: The methods that rank with the risk scorer, so need ``--model``.
+#: The methods that rank with the risk scorer, so need one (``--model`` or the model store).
 SCORED_METHODS = ("scorer", *AGENT_METHODS)
 
 _TABLES = (
@@ -161,7 +159,7 @@ def scorer_decider(
                 config.inspection_budget,
                 config.clean_cooldown_days,
                 method=run_day.SCORER_METHOD,
-                rank=run_day.scorer_ranker(current),
+                rank=current.rank,
                 score_label=SCORER_SCORE_LABEL,
             )
         except ShortPlanError as error:
@@ -180,6 +178,7 @@ def agent_decider(
     method: str = "stub_agent",
     setup: AgentSetup = STUB_AGENT,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    llm_down_from_day: int | None = None,
 ) -> Decide:
     """An agent's plan for each day, through the MCP tools, from the database."""
     scorer.check_unseen(seed)
@@ -195,6 +194,7 @@ def agent_decider(
                 method=method,
                 setup=setup,
                 timeout_seconds=timeout_seconds,
+                llm_down_from_day=llm_down_from_day,
             )
         except ShortPlanError as error:
             logger.warning("%s", error)
@@ -210,21 +210,14 @@ def random_decider(conn: psycopg.Connection, config: SimulatorConfig, seed: int)
     budget = config.inspection_budget
 
     def decide(day: int) -> Plan | None:
-        before = run_day.history_cutoff(day)
-        identities = load_identities(conn, before)
-        ledger = load_ledger(
-            conn, day, config.clean_cooldown_days, before=before, identities=identities
-        )
-        known = sorted(set(identities.values()))
-        eligible = [imo for imo in known if ledger.is_eligible(imo, day)]
-        decision = decide_plan(
+        view = load_day_view(
+            conn,
             day,
-            pick_random(eligible, budget, rng),
-            known,
-            budget=budget,
-            ledger=ledger,
-            identities=identities,
+            budget,
+            lambda features: [RankedHull(imo, 0.0) for imo in sorted(features)],
+            clean_cooldown_days=config.clean_cooldown_days,
         )
+        decision = view.decide(pick_random(view.eligible, budget, rng))
         try:
             plan_id = write_decision(
                 conn, decision, method="random", fallback_method="random", budget=budget, scores={}
@@ -264,6 +257,7 @@ def run_loop(
     retrain_day: int | None = None,
     agent: AgentSetup | None = None,
     agent_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    llm_down_from_day: int | None = None,
 ) -> StreamRun:
     """Run the loop and return what it published; raise if storage is not empty.
 
@@ -305,6 +299,7 @@ def run_loop(
                     method,
                     agent or STUB_AGENT,
                     agent_timeout_seconds,
+                    llm_down_from_day,
                 )
             elif scorer is not None:
                 decide = scorer_decider(conn, config, seed, scorer, retrain_day)
@@ -313,10 +308,19 @@ def run_loop(
             else:
                 decide = random_decider(conn, config, seed)
 
+            # Queue lag: how long the day's backlog keeps the decision waiting.
             def sync() -> None:
-                drain(source, consumer)
+                start = time.perf_counter()
+                entries = drain(source, consumer)
+                logger.info("queue: %d entries in %.1f s", entries, time.perf_counter() - start)
 
-            return run_streams(seed, config, days, publisher, decide, sync=sync)
+            def timed_decide(day: int) -> Plan | None:
+                start = time.perf_counter()
+                plan = decide(day)
+                logger.info("day %d: decided in %.1f s", day, time.perf_counter() - start)
+                return plan
+
+            return run_streams(seed, config, days, publisher, timed_decide, sync=sync)
     finally:
         source.close()
         publisher.close()
@@ -338,7 +342,15 @@ def main() -> None:
     parser.add_argument("--method", choices=METHODS, default="churn_rule")
     parser.add_argument("--config", default=None, help="path to a simulator YAML config")
     parser.add_argument(
-        "--model", default=None, help="scorer model file (--method scorer, stub_agent or agent)"
+        "--model",
+        default=None,
+        help="scorer model file; default: the current version in the models table",
+    )
+    parser.add_argument(
+        "--llm-down-from-day",
+        type=int,
+        default=None,
+        help="scenario: the model server is down from this day on (agent methods)",
     )
     parser.add_argument(
         "--retrain-day", type=int, default=None, help="retrain the scorer on this day (drift)"
@@ -361,16 +373,19 @@ def main() -> None:
         raise SystemExit(
             "DATABASE_URL is not set (copy .env.example to .env, or pass --database-url)"
         )
-    if args.method in SCORED_METHODS and not args.model:
-        raise SystemExit(
-            f"--method {args.method} needs --model (see scripts/analysis/measure_scorer.py)"
-        )
-
     agent = None
     if args.method == "agent":
         try:
             agent = llm_agent_setup(replace(LLMSettings.from_env(), sampling_seed=args.seed))
         except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+
+    scorer = None
+    if args.method in SCORED_METHODS:
+        try:
+            with psycopg.connect(args.database_url, autocommit=True) as conn:
+                scorer = open_scorer(conn, args.model)
+        except LookupError as exc:
             raise SystemExit(str(exc)) from exc
 
     try:
@@ -381,10 +396,11 @@ def main() -> None:
             args.method,
             args.redis_url,
             args.database_url,
-            scorer=RiskScorer.load(args.model) if args.method in SCORED_METHODS else None,
+            scorer=scorer,
             retrain_day=args.retrain_day,
             agent=agent,
             agent_timeout_seconds=args.agent_timeout,
+            llm_down_from_day=args.llm_down_from_day,
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc

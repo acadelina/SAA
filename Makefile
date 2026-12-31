@@ -1,25 +1,31 @@
-PYTHON ?= python3
 VENV ?= .venv
+ifeq ($(OS),Windows_NT)
+PYTHON ?= python
+BIN := $(VENV)/Scripts
+else
+PYTHON ?= python3
+BIN := $(VENV)/bin
+endif
 
 .PHONY: install test test-integration lint up down db-init backtest
 
 install:
 	$(PYTHON) -m venv $(VENV)
-	$(VENV)/bin/python -m pip install --upgrade pip
-	$(VENV)/bin/pip install -e ".[dev]"
+	$(BIN)/python -m pip install --upgrade pip
+	$(BIN)/python -m pip install -e ".[dev]"
 
 test:
-	$(VENV)/bin/pytest -m "not integration"
+	$(BIN)/pytest -m "not integration"
 
 test-integration:
-	$(VENV)/bin/pytest -m integration
+	$(BIN)/pytest -m integration
 
 backtest:
-	$(VENV)/bin/python -I scripts/backtest/run.py report --work work --cutoff 2024-05-31
+	$(BIN)/python -I scripts/backtest/run.py report --work work --cutoff 2024-05-31
 
 lint:
-	$(VENV)/bin/ruff check .
-	$(VENV)/bin/mypy
+	$(BIN)/ruff check .
+	$(BIN)/mypy
 
 up:
 	docker compose up -d

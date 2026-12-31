@@ -1,0 +1,2 @@
+# A light stream for a short live run: 2 AIS messages per hull-day.
+messages_per_hull_per_day: 2

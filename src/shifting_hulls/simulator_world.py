@@ -25,7 +25,7 @@ Implements ``docs/specs/simulation_rules.md`` Sections 1 and 3 on top of the fle
    are scheduled to enter before the decision on day
    ``d + replacement_delay_days``.
 
-**Adaptation** (Section 3, D35, proposed) is the drift. After a day with a
+**Adaptation** (Section 3) is the drift. After a day with a
 catch, each uncaught shadow hull that has not adapted yet adapts with
 ``adapt_prob``, from a stream keyed on the seed, the day and the hull, and
 shows it from day ``d + adapt_delay_days`` for the rest of the run: its
@@ -40,9 +40,9 @@ shadow fleet (S under the default replacement delay) are adapted at once; a
 caught adapted hull frees its place. The running system is never told who
 adapted; only ``DayCounts.adapted_hulls`` records it, for the evaluation.
 
-**Why clean hulls turn over too** (Section 1.2 as changed on 13 Dec 2026,
-proposed). If only shadow hulls entered mid-run, every newcomer would be a
-shadow hull, and "new in the data" alone would catch about 9 per 20 slots.
+**Why clean hulls turn over too** (Section 1.2). If only shadow hulls entered
+mid-run, every newcomer would be a shadow hull, and "new in the data" alone
+would catch about 9 per 20 slots.
 Matched turnover makes newcomers shadow at the fleet's base rate S / N, so
 being new says no more about the label than being in the fleet does. A
 newcomer's label still shows through its warm-start history, exactly as a
@@ -122,7 +122,7 @@ class IdentityChange:
     churn during the run (``simulator_ais``). ``kind`` says which:
     ``warm_start``, ``entry`` or ``churn``. The compliance stream couples its
     events to the in-run kinds, ``entry`` and ``churn`` (``simulation_rules.md``
-    Section 4.2, D19).
+    Section 4.2).
     """
 
     day: int
@@ -527,7 +527,7 @@ class SimulatedWorld:
                 room -= 1
 
     def _adapt_newcomers(self, day: int, entering: Sequence[Hull]) -> None:
-        """Let shadow newcomers enter adapted, with thinned history (Section 3, D35).
+        """Let shadow newcomers enter adapted, with thinned history (Section 3).
 
         A newcomer's history is published at entry, which is the one moment
         it can still be shortened. It enters adapted with probability equal

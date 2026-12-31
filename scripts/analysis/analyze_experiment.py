@@ -1,4 +1,4 @@
-"""Summarize the result files of ``run_experiment.py`` and the paired gain G(s) (issue #25).
+"""Summarize the result files of ``run_experiment.py`` and the paired gain G(s).
 
 Run with:
     python -I scripts/analysis/analyze_experiment.py results/e14 \\
@@ -294,9 +294,10 @@ def paired_gain(
     for seed in seeds:
         t, c = treated[seed], compared[seed]
         if valid_only:
-            days = t.valid_days
-            p_t = metrics.primary_metric([t.catches[d] for d in days], t.budget)
-            differences[seed] = p_t - metrics.primary_metric([c.catches[d] for d in days], c.budget)
+            valid = t.valid_days
+            p_t = metrics.primary_metric([t.catches[d] for d in valid], t.budget)
+            p_c = metrics.primary_metric([c.catches[d] for d in valid], c.budget)
+            differences[seed] = p_t - p_c
         else:
             differences[seed] = (t.p_early - c.p_early) if early else (t.p - c.p)
     values = list(differences.values())

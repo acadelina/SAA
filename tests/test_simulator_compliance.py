@@ -182,7 +182,7 @@ def test_at_full_coupling_every_shadow_identity_change_has_a_matching_event() ->
     in_run = [c for c in shadow_changes if c.kind != "warm_start"]
     assert in_run and len(in_run) < len(shadow_changes)
     for change in shadow_changes:
-        # The day-0 end of the warm-start history is not coupled (D19).
+        # The day-0 end of the warm-start history is not coupled.
         matched = any(_matches(event, change) for event in events)
         assert matched == (change.kind != "warm_start"), change
     # With the base rate at zero, every event is a coupled one, about a shadow hull.
@@ -190,7 +190,7 @@ def test_at_full_coupling_every_shadow_identity_change_has_a_matching_event() ->
 
 
 def test_a_higher_strength_adds_coupled_events_and_thins_only_after_changes() -> None:
-    """Within a seed the draws are shared: s moves thresholds, nothing else (D23)."""
+    """Within a seed the draws are shared: s moves thresholds, nothing else."""
     weak_world, weak_stream, weak_released, _ = _run(replace(SMALL, coupling_signal=0.25), 8)
     world, stream, released, changes = _run(replace(SMALL, coupling_signal=0.5), 8)
     weak = {e.event_id: e for e in _all(weak_released)}

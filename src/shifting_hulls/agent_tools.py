@@ -73,7 +73,7 @@ class ToolArgumentError(ToolError, ValueError):
     It is also an MCP ``ToolError`` because that is the only exception type
     whose message reaches the client in SDK 2.x: a plain exception arrives as
     "Error executing tool X" with nothing to correct, and the agent learns
-    from exactly that text (D39).
+    from exactly that text.
     """
 
 

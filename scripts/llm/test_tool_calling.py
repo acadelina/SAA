@@ -1,19 +1,14 @@
-"""Tool-calling smoke test for candidate LLMs (plan Section 3.2, Week 2 check).
+"""Tool-calling smoke test for the configured LLM.
 
-The plan's agent tools are ``get_shortlist``, ``get_timeline``, ``get_events``,
+The agent's main tools are ``get_shortlist``, ``get_timeline``, ``get_events``,
 ``resolve_identity`` and ``submit_inspection_plan``. This exercises two of
 them end to end - a simple read call and a structured, budget-constrained
 write call - against a real OpenAI-compatible endpoint, and checks whether
 the model's tool call is well-formed rather than just reading the model's
 prose and guessing.
 
-This is **not** a test of the real candidate models (Qwen3-14B / Ministral 3
-14B per plan Section 4). It runs against whatever is configured in
-VLLM_BASE_URL/VLLM_MODEL - during development, that is the free local
-stand-ins (see README "Local LLM"), which are far smaller. Treat a pass here
-as "the harness works and tool-calling is at least possible at this size,"
-not as the model choice itself. Rerun this unchanged once a real candidate
-is reachable.
+It runs against whatever is configured in VLLM_BASE_URL/VLLM_MODEL. A pass
+means the model can call the tools, not that it plans well.
 
 Two modes. ``--mode named`` (the default) names the tool to call in each user
 turn, so it tests tool *calling*. ``--mode unnamed`` only asks "How many hulls

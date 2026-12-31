@@ -7,7 +7,7 @@ the label beyond what spec Section 4.2 puts into the stream on purpose: at
 strength ``coupling_signal``, a shadow hull's in-run identity change (churn,
 or a newcomer's entry hand-over) gets an event within a day, and the hull's
 base rate is thinned afterwards so that its expected events per hull-day stay
-at the base rate (D19). The coupling moves when events happen, not how many.
+at the base rate. The coupling moves when events happen, not how many.
 
 The probes are label-blind pickers fed only by the published streams, like
 the running system: hulls seen in AIS, eligibility from their own results

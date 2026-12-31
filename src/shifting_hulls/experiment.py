@@ -9,7 +9,7 @@ imports another:
   :class:`~shifting_hulls.stream_system.StreamSystem`, no Redis or PostgreSQL;
 * :func:`train_dev_scorer` trains a scorer the way ``measure_scorer.py``
   trains the frozen one: on the own inspection outcomes of churn-rule and
-  random-picker runs of the given development seeds (selective labels, D28).
+  random-picker runs of the given development seeds (selective labels).
 """
 
 from __future__ import annotations

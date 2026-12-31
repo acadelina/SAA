@@ -28,10 +28,12 @@ import httpx
 import psycopg
 import pytest
 import redis
+from fastapi.testclient import TestClient
 from mcp import ClientSession
 from openai import APIConnectionError
 
 from shifting_hulls.agent import AgentSetup, call_tool, stub_agent
+from shifting_hulls.api import create_app
 from shifting_hulls.baselines import RankedHull, rank_by_churn
 from shifting_hulls.consumer import RedisStreamSource, process_message, run_consumer
 from shifting_hulls.features import StreamFeatureStore, load_events, load_features, load_groups
@@ -39,6 +41,7 @@ from shifting_hulls.ingest import Rejection
 from shifting_hulls.interfaces import StreamRecord
 from shifting_hulls.llm import LLMSettings
 from shifting_hulls.llm_agent import make_llm_agent
+from shifting_hulls.model_store import open_scorer
 from shifting_hulls.plan_validator import decide_plan, load_identities, load_ledger
 from shifting_hulls.plans import PlanConflict, ShortPlanError, write_plan
 from shifting_hulls.prompts import AGENT_PROMPT_VERSION
@@ -274,7 +277,7 @@ def db(services: Services) -> Iterator[psycopg.Connection]:
     connection = psycopg.connect(services.postgres_dsn, autocommit=True)
     connection.execute(
         "TRUNCATE raw_messages, clean_ais, clean_compliance, "
-        "clean_results, quarantine, plan_items, plans, agent_tool_calls"
+        "clean_results, quarantine, plan_items, plans, agent_tool_calls, models"
     )
     try:
         yield connection
@@ -985,7 +988,7 @@ def test_the_schema_upgrades_an_existing_database_and_stays_idempotent(
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
-# -- Feature service and scorer (issue #15) ---------------------------------
+# -- Feature service and scorer ---------------------------------
 
 
 def _same(left: object, right: object) -> bool:
@@ -1087,7 +1090,7 @@ def test_the_stub_agent_loop_plans_like_the_scorer_and_logs_its_tool_calls(
     redis_client: redis.Redis,
     loop_scorer: RiskScorer,
 ) -> None:
-    """Acceptance for issue #22: the stub agent plans through the MCP tools from PostgreSQL."""
+    """The stub agent plans through the MCP tools from PostgreSQL."""
     run = run_loop.run_loop(
         1001,
         LOOP_CONFIG,
@@ -1183,7 +1186,7 @@ def test_the_llm_agent_loop_records_its_model_and_falls_back_when_the_model_is_d
     redis_client: redis.Redis,
     loop_scorer: RiskScorer,
 ) -> None:
-    """Issue #23: the agent method from PostgreSQL, with a fake LLM that is down on day 1."""
+    """The agent method from PostgreSQL, with a fake LLM that is down on day 1."""
     down = APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:9/v1"))
     # Day 0: shortlist, submit. Day 1: the server is down. Day 2 on: shortlist, submit.
     replies = [shortlist_then_top_k] * 2 + [down] + [shortlist_then_top_k] * 2 * LOOP_DAYS
@@ -1266,3 +1269,58 @@ def test_scoring_one_day_of_the_full_fleet_from_postgres_is_fast(
     assert _same(features, store.features(LATENCY_DAYS))
     # The daily cycle has minutes; this has to stay at seconds.
     assert min(timings) < 10
+
+
+# -- Model store and interface ----------------------------------------------
+
+
+def test_the_model_store_loads_the_current_version(
+    services: Services, db: psycopg.Connection, loop_scorer: RiskScorer, tmp_path: Path
+) -> None:
+    with pytest.raises(LookupError, match="no scorer is registered"):
+        open_scorer(db)
+    path = tmp_path / "scorer.txt"
+    loop_scorer.save(path)
+    for _ in range(2):  # registering a version twice keeps one row
+        open_scorer(db, path)
+    assert db.execute("SELECT version, is_current FROM models").fetchall() == [
+        (loop_scorer.info.version, True)
+    ]
+    assert open_scorer(db).info == loop_scorer.info
+
+
+def test_the_api_serves_a_finished_run(
+    services: Services,
+    db: psycopg.Connection,
+    redis_client: redis.Redis,
+    loop_scorer: RiskScorer,
+) -> None:
+    run = run_loop.run_loop(
+        1001,
+        LOOP_CONFIG,
+        LOOP_DAYS,
+        "stub_agent",
+        services.redis_url,
+        services.postgres_dsn,
+        scorer=loop_scorer,
+        llm_down_from_day=LOOP_DAYS - 1,
+    )
+    client = TestClient(create_app(services.postgres_dsn))
+    assert "Shifting Hulls" in client.get("/").text
+
+    assert [p["plan_id"] for p in client.get("/plans", params={"day": 0}).json()] == [
+        "p-0000-stub_agent"
+    ]
+    plan = client.get("/plans/p-0000-stub_agent").json()
+    assert len(plan["items"]) == LOOP_CONFIG.inspection_budget
+    assert all(item["reason"] and item["outcome"] for item in plan["items"])
+    assert client.get("/plans/nope").status_code == 404
+
+    hull = client.get(f"/hulls/{plan['items'][0]['imo']}").json()
+    assert hull["identities"] and hull["day"] == LOOP_DAYS - 1
+    assert client.get("/hulls/0000000").status_code == 404
+
+    (metrics,) = client.get("/metrics").json()
+    catches = [counts.catches for counts in run.day_counts]
+    assert [d["catches"] for d in metrics["catches_by_day"]] == catches
+    assert metrics["fallback_rate"] == pytest.approx(1 / LOOP_DAYS)

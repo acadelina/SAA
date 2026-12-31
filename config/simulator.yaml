@@ -15,8 +15,7 @@ shadow_tanker_rate: 0.97
 clean_tanker_rate: 0.15
 
 # AIS stream cadence (plan Section 2.2). Assumed, not measured: a coarse
-# count of usable fixes per hull-day, far below the real reporting rate
-# (docs/decisions.md D6).
+# count of usable fixes per hull-day, far below the real reporting rate.
 messages_per_hull_per_day: 20
 
 # AIS noise. Measured: every value below is fitted to one day of real
@@ -86,8 +85,8 @@ imo_missing_rate: 0.369
 # inspection_budget is K. caught_shadow_action accepts only
 # remove_and_replace. A clean hull inspected on day d is eligible again from
 # day d + clean_cooldown_days. clean_turnover: matched retires and replaces
-# (N - S) / S clean hulls per catch so newcomers carry the base rate S / N
-# (proposed, see docs/decisions.md D15); none is for sensitivity runs only.
+# (N - S) / S clean hulls per catch so newcomers carry the base rate S / N;
+# none is for sensitivity runs only.
 inspection_budget: 20
 caught_shadow_action: remove_and_replace
 replacement_delay_days: 1
@@ -117,8 +116,8 @@ text_signal: 0.5
 coupling_signal: 0.5
 generic_remark_rate: 0.05
 
-# Hull adaptation, the drift (simulation_rules.md Section 3; proposed, see
-# docs/decisions.md D35). All assumptions (spec 3.2). After a day with a
+# Hull adaptation, the drift (simulation_rules.md Section 3). All
+# assumptions (spec 3.2). After a day with a
 # catch, each uncaught shadow hull adapts with adapt_prob and shows it from
 # adapt_delay_days later, for the rest of the run: its daily probability of
 # at least one AIS gap is multiplied by adapt_gap_multiplier. A shadow
@@ -134,3 +133,16 @@ adapt_delay_days: 2
 adapt_visible_history_multiplier: 0.30
 adapt_gap_multiplier: 2.0
 adapt_max_fraction: 0.80
+
+# Scenario switches (simulation_rules.md Section 7), all off by default.
+# Load: ais_burst_multiplier times the AIS messages on ais_burst_days days
+# from ais_burst_first_day. Late data: every compliance event is published
+# compliance_extra_delay_hours later. Prompt injection: the share of hulls,
+# whatever their label, whose compliance notes carry an instruction. The
+# "model server down" scenario is the --llm-down-from-day option of
+# run_loop.py and run_experiment.py.
+ais_burst_multiplier: 1
+ais_burst_first_day: 0
+ais_burst_days: 1
+compliance_extra_delay_hours: 0.0
+injection_rate: 0.0

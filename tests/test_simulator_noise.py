@@ -1,7 +1,7 @@
 """Tests for the AIS gap and jump model: shifting_hulls.simulator_noise on its own,
 then inside the AIS stream that ``simulator_ais`` generates.
 
-The acceptance check of issue #14 is
+The acceptance check is
 ``test_simulated_gap_lengths_match_the_measured_percentiles``: gaps drawn with
 the default config, for 20,000 hull-days at a fixed seed, against the
 measured 50th, 90th and 99th percentiles, within the tolerances stated next
@@ -203,7 +203,7 @@ MEASURED_SHARE_WITHOUT_GAP = 0.6007
 #: apart there), of the 90th about 2% and of the median under 1%. On top of
 #: that, gaps that no longer fit in the day are dropped, and those are the
 #: long ones: that pulls the simulated 90th and 99th percentiles about 4%
-#: below the measured ones (decision D25). Seed 1001 gives 29.2, 130.8 and
+#: below the measured ones. Seed 1001 gives 29.2, 130.8 and
 #: 536.3 minutes against the measured 29.7, 135.6 and 550.3.
 TOLERANCE = {50: 0.05, 90: 0.075, 99: 0.10}
 

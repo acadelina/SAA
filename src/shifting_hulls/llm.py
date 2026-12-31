@@ -1,8 +1,8 @@
 """Settings and clients for the shared local LLM (plan Section 4).
 
 The decision agent and the identity resolver talk to one OpenAI-compatible
-server: vLLM in the plan, LM Studio during development (see README "Local
-LLM"). :class:`LLMSettings` reads where it is from the environment:
+server: vLLM, or LM Studio during development (see README "Language
+model"). :class:`LLMSettings` reads where it is from the environment:
 
 * ``VLLM_BASE_URL`` and ``VLLM_MODEL`` (required);
 * ``VLLM_API_KEY`` (a placeholder unless the server was started with a key);

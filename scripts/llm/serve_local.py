@@ -1,13 +1,9 @@
 """A free, local, CPU-only stand-in for the shared LLM in scripts/llm/check_vllm.py.
 
-This is **not** the project's real serving stack. Section 4 of the Milestone
-2 plan calls for vLLM serving a ~14B model (Qwen3-14B or Ministral 3 14B) on
-a GPU, local or rented (see the "Local LLM (vLLM)" section of README.md).
-This script exists so
-development that only needs *some* model answering through the same
-OpenAI-compatible API can happen for free, on a laptop CPU, before anyone
-pays for a GPU: trying prompts, exercising ``scripts/llm/check_vllm.py``, and
-later, early tool-calling experiments.
+The project serves its model with vLLM on a GPU (see "Language model" in
+README.md). This script is for development that only needs *some* model
+answering through the same OpenAI-compatible API on a laptop CPU, such as
+exercising ``scripts/llm/check_vllm.py``.
 
 It wraps a small instruct model from Hugging Face (default:
 ``Qwen/Qwen2.5-0.5B-Instruct``, about 1 GB, Apache-2.0, no login required) in

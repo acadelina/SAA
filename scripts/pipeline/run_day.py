@@ -22,7 +22,7 @@ comes only from what the system has seen: a hull with a ``shadow`` outcome
 has left the fleet, a hull with a ``clean`` outcome is on cooldown for
 ``clean_cooldown_days`` (``docs/specs/simulation_rules.md`` Section 1), and a
 hull that sent no AIS in the 3 days before the decision is treated as
-having left the fleet (``docs/decisions.md`` D12: matched clean turnover
+having left the fleet (matched clean turnover
 retires hulls the system never inspected). An invalid plan is logged and
 replaced by the method's own ranking's eligible top-K (the scorer's for
 ``scorer`` and ``stub_agent``). Sending the plan to the simulator and
@@ -55,25 +55,24 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 import psycopg
 
-from shifting_hulls.agent import DEFAULT_TIMEOUT_SECONDS, STUB_AGENT, AgentSetup, run_agent_day
-from shifting_hulls.agent_tools import load_day_view
-from shifting_hulls.baselines import RankedHull, rank_by_churn
-from shifting_hulls.features import load_features
+from shifting_hulls.agent import (
+    DEFAULT_TIMEOUT_SECONDS,
+    STUB_AGENT,
+    AgentSetup,
+    run_agent_day,
+    setup_for_day,
+)
+from shifting_hulls.agent_tools import Rank, load_day_view
+from shifting_hulls.baselines import RankedHull
 from shifting_hulls.llm import LLMSettings
 from shifting_hulls.llm_agent import llm_agent_setup
-from shifting_hulls.plan_validator import (
-    PlanDecision,
-    decide_plan,
-    eligible_top_k,
-    load_identities,
-    load_ledger,
-)
+from shifting_hulls.model_store import open_scorer
+from shifting_hulls.plan_validator import PlanDecision, eligible_top_k
 from shifting_hulls.plans import (
     CHURN_SCORE_LABEL,
     SCORER_SCORE_LABEL,
@@ -86,14 +85,12 @@ from shifting_hulls.plans import (
 from shifting_hulls.scorer import RiskScorer
 from shifting_hulls.simulator_ais import EPOCH
 from shifting_hulls.simulator_config import load_config
+from shifting_hulls.stream_system import rank_by_churn_features
 
 METHOD = "churn_rule"
 SCORER_METHOD = "scorer"
 STUB_AGENT_METHOD = "stub_agent"
 AGENT_METHOD = "agent"
-
-#: Ranks every known hull for a day, best first, from the database only.
-Ranker = Callable[[psycopg.Connection, int, datetime], list[RankedHull]]
 
 
 def history_cutoff(day: int) -> datetime:
@@ -117,20 +114,6 @@ class DayPlan:
     eligible: int
 
 
-def churn_ranker(conn: psycopg.Connection, day: int, before: datetime) -> list[RankedHull]:
-    """The churn rule: distinct MMSIs in ``clean_ais`` before the day."""
-    return rank_by_churn(conn, before)
-
-
-def scorer_ranker(scorer: RiskScorer) -> Ranker:
-    """The risk scorer over the feature service's features for the day."""
-
-    def rank(conn: psycopg.Connection, day: int, before: datetime) -> list[RankedHull]:
-        return scorer.rank(load_features(conn, day))
-
-    return rank
-
-
 def plan_day(
     conn: psycopg.Connection,
     day: int,
@@ -138,7 +121,7 @@ def plan_day(
     clean_cooldown_days: int,
     *,
     method: str = METHOD,
-    rank: Ranker = churn_ranker,
+    rank: Rank = rank_by_churn_features,
     score_label: str = CHURN_SCORE_LABEL,
 ) -> DayPlan:
     """Rank, validate and store ``method``'s plan for ``day`` (the churn rule by default).
@@ -147,15 +130,9 @@ def plan_day(
     the fallback. Raises ``ShortPlanError`` after logging, when fewer than
     ``budget`` eligible hulls are known and no plan can be executed.
     """
-    before = history_cutoff(day)
-    identities = load_identities(conn, before)
-    ledger = load_ledger(conn, day, clean_cooldown_days, before=before, identities=identities)
-    ranked = rank(conn, day, before)
-    ranked_imos = [hull.imo for hull in ranked]
-
-    proposed = eligible_top_k(day, ranked_imos, budget=budget, ledger=ledger)
-    decision = decide_plan(
-        day, proposed, ranked_imos, budget=budget, ledger=ledger, identities=identities
+    view = load_day_view(conn, day, budget, rank, clean_cooldown_days=clean_cooldown_days)
+    decision = view.decide(
+        eligible_top_k(day, view.ranked_imos, budget=budget, ledger=view.ledger)
     )
     plan_id = write_decision(
         conn,
@@ -163,11 +140,15 @@ def plan_day(
         method=method,
         fallback_method=method,
         budget=budget,
-        scores={hull.imo: hull.score for hull in ranked},
+        scores={hull.imo: hull.score for hull in view.ranking},
         score_label=score_label,
     )
-    eligible = sum(1 for imo in ranked_imos if ledger.is_eligible(imo, day))
-    return DayPlan(plan_id=plan_id, decision=decision, ranked=ranked, eligible=eligible)
+    return DayPlan(
+        plan_id=plan_id,
+        decision=decision,
+        ranked=list(view.ranking),
+        eligible=len(view.eligible),
+    )
 
 
 def plan_agent_day(
@@ -180,6 +161,7 @@ def plan_agent_day(
     method: str = STUB_AGENT_METHOD,
     setup: AgentSetup = STUB_AGENT,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    llm_down_from_day: int | None = None,
 ) -> DayPlan:
     """Let ``setup``'s agent plan ``day`` through the MCP tools, then store the plan and calls.
 
@@ -189,9 +171,11 @@ def plan_agent_day(
     and prompt versions) and the agent's error, if any, as ``agent_error``.
     The tool calls are stored only with a freshly inserted plan: rerunning a
     stored day writes nothing new (or raises ``PlanConflict`` if the plan
-    differs). Raises ``ShortPlanError`` after logging, as :func:`plan_day`.
+    differs). From ``llm_down_from_day`` on the agent fails as if the model
+    server were down. Raises ``ShortPlanError`` after logging, as :func:`plan_day`.
     """
     view = load_day_view(conn, day, budget, scorer.rank, clean_cooldown_days=clean_cooldown_days)
+    setup = setup_for_day(setup, day, llm_down_from_day)
     result = run_agent_day(view, setup.agent, setup.resolve, timeout_seconds=timeout_seconds)
     detail = dict(setup.plan_detail)
     if result.error is not None:
@@ -243,7 +227,12 @@ def main() -> None:
         default=METHOD,
     )
     parser.add_argument(
-        "--model", default=None, help="scorer model file (every method but churn_rule)"
+        "--model",
+        default=None,
+        help="scorer model file; default: the current version in the models table",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=0, help="sampling seed sent to the LLM (--method agent)"
     )
     parser.add_argument(
         "--agent-timeout",
@@ -267,13 +256,8 @@ def main() -> None:
         raise SystemExit(
             "DATABASE_URL is not set (copy .env.example to .env, or pass --database-url)"
         )
-    if args.method != METHOD and not args.model:
-        raise SystemExit(
-            f"--method {args.method} needs --model (see scripts/analysis/measure_scorer.py)"
-        )
     config = load_config(args.config)
     budget = args.budget if args.budget is not None else config.inspection_budget
-    scorer = RiskScorer.load(args.model) if args.method != METHOD else None
     setup = STUB_AGENT
     if args.method == AGENT_METHOD:
         try:
@@ -282,6 +266,10 @@ def main() -> None:
             raise SystemExit(str(exc)) from exc
 
     with psycopg.connect(args.database_url, autocommit=True) as conn:
+        try:
+            scorer = open_scorer(conn, args.model) if args.method != METHOD else None
+        except LookupError as exc:
+            raise SystemExit(str(exc)) from exc
         try:
             if args.method in (STUB_AGENT_METHOD, AGENT_METHOD):
                 assert scorer is not None
@@ -303,7 +291,7 @@ def main() -> None:
                     budget,
                     config.clean_cooldown_days,
                     method=SCORER_METHOD,
-                    rank=scorer_ranker(scorer),
+                    rank=scorer.rank,
                     score_label=SCORER_SCORE_LABEL,
                 )
             else:

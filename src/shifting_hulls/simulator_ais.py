@@ -166,7 +166,7 @@ def draw_hull_day_gaps(
     Drawn from their own generator, so the gaps neither shift nor are
     shifted by the hull's other draws for the day. A hull that has adapted
     by ``day`` is more often silent: its probability of at least one gap is
-    multiplied by ``adapt_gap_multiplier`` (D25).
+    multiplied by ``adapt_gap_multiplier``.
     """
     multiplier = config.adapt_gap_multiplier if hull.adapted_on(day) else 1.0
     return draw_gap_windows(
@@ -201,7 +201,7 @@ def generate_day(
 
         offsets = sorted(
             rng.uniform(0, _SECONDS_PER_DAY)
-            for _ in range(config.messages_per_hull_per_day)
+            for _ in range(config.messages_on(day))
         )
         previous = day_start
         for offset in offsets:

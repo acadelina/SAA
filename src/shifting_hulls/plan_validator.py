@@ -20,7 +20,7 @@ Section 1.2). The system cannot know that from outcomes, only from AIS: a hull
 that sent nothing during the last ``liveness_days`` days before the decision
 (default :data:`DEFAULT_LIVENESS_DAYS`, 3) is treated as having left. Within
 that window a retired hull can still be planned; the simulator then reports
-it ``clean`` and the slot is used (``docs/decisions.md`` D12). Identities come
+it ``clean`` and the slot is used. Identities come
 from the links the system has seen itself, an AIS record that carries both
 an MMSI and an IMO (:func:`identity_map`). Nothing here imports the simulator.
 """
@@ -43,8 +43,8 @@ logger = logging.getLogger(__name__)
 #: stays plan-able for ``window - 1`` days after it leaves (the simulator
 #: then reports it ``clean``, a wasted inspection; see ``simulator_world``).
 #: A live hull that is silent for the whole window is wrongly blocked. With
-#: whole-day silences on about 1.3% of hull-days (the fitted gap model of
-#: issue #14), a 1-day window would block about 13 live hulls a day; three
+#: whole-day silences on about 1.3% of hull-days (the fitted gap
+#: model), a 1-day window would block about 13 live hulls a day; three
 #: silent days in a row are rare enough to ignore, while a retired hull is
 #: plan-able for at most 2 days.
 DEFAULT_LIVENESS_DAYS = 3

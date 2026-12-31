@@ -6,8 +6,7 @@ only on labels a real office could have: the outcomes of the inspections the
 system itself made (``clean_results``, or the ``results`` stream). Those are
 selective labels: only inspected hulls get one, and which hulls were
 inspected depended on the method that chose them. Listing events can be
-added as extra positive labels (``listing_labels``); they are off by default
-(``docs/decisions.md`` D28).
+added as extra positive labels (``listing_labels``); they are off by default.
 
 **Split by time and by seed** (plan Section 5). :class:`TrainingSplit` is
 checked by :func:`train_scorer` and :func:`check_rows`, which raise

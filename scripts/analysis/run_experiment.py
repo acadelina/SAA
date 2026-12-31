@@ -1,4 +1,4 @@
-"""Run methods x seeds x signal strengths in process, one JSON file per run (issue #25).
+"""Run methods x seeds x signal strengths in process, one JSON file per run.
 
 Run with:
     python -I scripts/analysis/run_experiment.py --methods stub_agent,scorer \\
@@ -237,6 +237,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--train-seeds", type=int_list, default=None, help="train a scorer on these dev seeds"
     )
     parser.add_argument("--agent-timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    parser.add_argument(
+        "--llm-down-from-day",
+        type=int,
+        default=None,
+        help="scenario: the model server is down from this day on, 1 or later (agent methods)",
+    )
     parser.add_argument("--out", required=True, help="directory for the result files")
     parser.add_argument("-v", "--verbose", action="store_true", help="log each day and turn")
     args = parser.parse_args(argv)
@@ -248,6 +254,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     unknown = [m for m in methods if m not in METHODS]
     if unknown:
         parser.error(f"unknown methods {unknown}; choose from {', '.join(METHODS)}")
+    if args.llm_down_from_day is not None and args.llm_down_from_day < 1:
+        parser.error("--llm-down-from-day must be 1 or later")
     strengths = [float(s) for s in args.strengths.split(",")]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -293,6 +301,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             "agent_timeout": (
                 args.agent_timeout if any(m in AGENT_METHODS for m, _, _ in pending) else None
             ),
+            # Not None, which check_settings would not compare.
+            "llm_down_from_day": (
+                "never" if args.llm_down_from_day is None else args.llm_down_from_day
+            ),
         },
     )
 
@@ -315,6 +327,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             scorer=scorer if method in SCORER_METHODS else None,
             agent=run_agent if method == "agent" else None,
             agent_timeout_seconds=args.agent_timeout,
+            llm_down_from_day=args.llm_down_from_day,
         )
         seconds = time.perf_counter() - start
         record = run_record(system, run, config, strength, seconds, run_llm)

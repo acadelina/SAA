@@ -1,4 +1,4 @@
-"""E13's resolver measurement: the labelled pairs, F1 and calibration (issue #23)."""
+"""E13's resolver measurement: the labelled pairs, F1 and calibration."""
 
 from __future__ import annotations
 

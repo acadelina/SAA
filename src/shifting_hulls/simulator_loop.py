@@ -26,8 +26,7 @@ day's own AIS, events and results are published after it.
 ``decide`` is the running system and is injected: ``scripts/pipeline/run_loop.py``
 plans from PostgreSQL with the churn rule or the random picker, and the
 tests use a picker that reads only what was published. The loop never passes
-it anything hidden. Prefect orchestration of the same steps is a later
-milestone.
+it anything hidden.
 
 Every batch is published in an order that depends only on its content, never
 on how the simulator iterates its hulls: AIS by (timestamp, MMSI), compliance

@@ -1,4 +1,4 @@
-"""Tests for hull adaptation, the drift (simulation_rules.md Section 3, D35).
+"""Tests for hull adaptation, the drift (simulation_rules.md Section 3).
 
 The plans here read the hidden labels on purpose: they are test drivers that
 decide exactly how many shadow hulls are caught each day, not methods of the
@@ -209,7 +209,7 @@ def test_an_adapted_hull_has_twice_the_gappy_days_from_its_first_adapted_day() -
     on = [bool(draw_hull_day_gaps(1001, day, hull, config)) for day in days]
 
     assert on[:2000] == off[:2000]
-    # A gappy day stays gappy; some gapless days turn gappy (D25).
+    # A gappy day stays gappy; some gapless days turn gappy.
     assert all(gappy_on or not gappy_off for gappy_on, gappy_off in zip(on, off, strict=True))
     p_gap = gap_day_probability(config.ais_gap_mean_per_hull_day, config.ais_gap_count_dispersion)
     assert sum(off) / len(off) == pytest.approx(p_gap, abs=0.03)
@@ -222,7 +222,7 @@ def test_adaptation_off_changes_nothing_but_the_adapted_hulls() -> None:
 
     The catches are the same in both runs (the plans read the hidden labels,
     which adaptation does not change), so the newcomers are the same hulls
-    too (D15). Adaptation draws come from their own streams, so every other
+    too. Adaptation draws come from their own streams, so every other
     hull's history and AIS must be identical, message for message.
     """
     on = SimulatedWorld(1005, SMALL)

@@ -1,4 +1,4 @@
-"""The hidden truth cannot reach the scorer's training path (issue #15).
+"""The hidden truth cannot reach the scorer's training path.
 
 The training path is: published records -> feature service -> labelled rows
 (the system's own outcomes joined with its features) -> ``train_scorer``.
@@ -54,7 +54,7 @@ PATH_MODULES = (
     "shifting_hulls.scorer",
     "shifting_hulls.stream_system",
 )
-#: The agent's modules (issue #22): what the agent can reach through its tools.
+#: The agent's modules: what the agent can reach through its tools.
 AGENT_MODULES = (
     "shifting_hulls.agent_tools",
     "shifting_hulls.mcp_server",

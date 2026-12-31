@@ -1,4 +1,4 @@
-"""The LLM agent, the LLM resolver and their settings, against a fake LLM (issue #23).
+"""The LLM agent, the LLM resolver and their settings, against a fake LLM.
 
 No model, server or network: the fake clients of ``tests.fakes`` play back
 scripted replies and keep every request.

@@ -41,7 +41,7 @@ streams are the information the agent may use and the scorer may not
 and every compliance feature (:data:`COMPLIANCE_FEATURES`). A coupled event
 follows an identity change within a day, and a newcomer's entry is one, so
 recent events and even a young hull's all-time event count partly measure
-that link (E10 to E12, ``docs/decisions.md`` D27). The scorer therefore uses
+that link (E10 to E12). The scorer therefore uses
 AIS features only.
 
 **What this module may know.** Only published records. It reads no simulator

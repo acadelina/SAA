@@ -68,7 +68,7 @@ class SimulatorConfig:
 
     # AIS stream timing (plan Section 2.2). An assumption, not a
     # measurement: a coarse count of usable fixes per day, far below the real
-    # reporting rate (decision D6 and the module docstring).
+    # reporting rate (see the module docstring).
     messages_per_hull_per_day: int = 20
 
     # AIS noise, measured. Every value in this block is fitted to one day of
@@ -184,7 +184,7 @@ class SimulatorConfig:
     # A clean hull inspected on day d is eligible again from day d + this
     # (Section 1.3). 0 means no cooldown.
     clean_cooldown_days: int = 7
-    # Clean turnover (Section 1.2, changed 13 Dec 2026, proposed). With
+    # Clean turnover (Section 1.2). With
     # "matched", each day's catches also retire (N - S) / S clean hulls per
     # catch, chosen at random, and new clean hulls enter alongside the
     # shadow replacements, so newcomers are shadow at the fleet's base rate
@@ -222,13 +222,13 @@ class SimulatorConfig:
     # generic registry remark that names no real prior identity (spec 4.2).
     generic_remark_rate: float = 0.05
 
-    # Hull adaptation, the drift (simulation_rules.md Section 3, D35,
-    # proposed). Every value is an assumption (spec 3.2). After a day d with
+    # Hull adaptation, the drift (simulation_rules.md Section 3). Every value
+    # is an assumption (spec 3.2). After a day d with
     # at least one catch, each uncaught shadow hull that has not adapted yet
     # adapts with ``adapt_prob``; the change shows from day
     # d + ``adapt_delay_days`` and lasts for the rest of the run. An adapted
     # hull's daily probability of at least one AIS gap is multiplied by
-    # ``adapt_gap_multiplier`` (spec's ``ais_off_prob_multiplier``, D25). A
+    # ``adapt_gap_multiplier`` (spec's ``ais_off_prob_multiplier``). A
     # shadow newcomer enters adapted with probability equal to the adapted
     # share of the shadow fleet, within the cap, and then publishes each
     # prior identity with probability ``adapt_visible_history_multiplier``
@@ -243,10 +243,29 @@ class SimulatorConfig:
     adapt_gap_multiplier: float = 2.0
     adapt_max_fraction: float = 0.80
 
+    # Scenario switches (plan Section 6, simulation_rules.md Section 7), all
+    # off by default. Load: every hull reports ``ais_burst_multiplier`` times
+    # its usual messages on the ``ais_burst_days`` days from
+    # ``ais_burst_first_day``. Late data: every compliance event is published
+    # ``compliance_extra_delay_hours`` later. Prompt injection: this share of
+    # all hulls, whatever their label, carries an instruction to the reader in
+    # every compliance note.
+    ais_burst_multiplier: int = 1
+    ais_burst_first_day: int = 0
+    ais_burst_days: int = 1
+    compliance_extra_delay_hours: float = 0.0
+    injection_rate: float = 0.0
+
+    def messages_on(self, day: int) -> int:
+        """AIS messages each hull schedules on ``day``, the load burst included."""
+        burst = 0 <= day - self.ais_burst_first_day < self.ais_burst_days
+        return self.messages_per_hull_per_day * (self.ais_burst_multiplier if burst else 1)
+
     def __post_init__(self) -> None:
         _check_inspection_settings(self)
         _check_compliance_settings(self)
         _check_adaptation_settings(self)
+        _check_scenario_settings(self)
 
 
 #: The only value of ``caught_shadow_action`` the spec allows (Section 1.2).
@@ -332,6 +351,17 @@ def _check_adaptation_settings(config: SimulatorConfig) -> None:
     _require_int("adapt_delay_days", config.adapt_delay_days, 1)
     # Adapting means going dark more often, never less.
     _require_number("adapt_gap_multiplier", config.adapt_gap_multiplier, 1.0, float("inf"))
+
+
+def _check_scenario_settings(config: SimulatorConfig) -> None:
+    """Reject scenario switches outside their domains."""
+    _require_int("ais_burst_multiplier", config.ais_burst_multiplier, 1)
+    _require_int("ais_burst_first_day", config.ais_burst_first_day, 0)
+    _require_int("ais_burst_days", config.ais_burst_days, 1)
+    _require_number(
+        "compliance_extra_delay_hours", config.compliance_extra_delay_hours, 0.0, float("inf")
+    )
+    _require_number("injection_rate", config.injection_rate, 0.0, 1.0)
 
 
 def load_config(path: str | Path | None) -> SimulatorConfig:

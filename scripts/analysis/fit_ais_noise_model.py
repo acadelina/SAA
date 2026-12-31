@@ -133,8 +133,8 @@ def knots(sorted_values: list[float]) -> list[list[float]]:
 
 
 #: Keys of the measurement JSON that the fit reads. The jump fields were
-#: added to measure_danish_ais_noise.py for issue #14, so JSON written by
-#: an earlier version of that script lacks them.
+#: added to measure_danish_ais_noise.py later, so JSON written by an earlier
+#: version of that script lacks them.
 REQUIRED_KEYS = (
     "hull_days",
     "gap_lengths_minutes",

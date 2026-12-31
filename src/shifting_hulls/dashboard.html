@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shifting Hulls</title>
+<style>
+  :root { --ink: #14212b; --muted: #5b6b77; --line: #d5dde2; --bar: #1f6f8b; --bg: #f7f9fa; }
+  body { margin: 0; font: 15px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  header, main { max-width: 1100px; margin: auto; padding: 16px 20px; }
+  h1 { font-size: 22px; margin: 0 0 2px; }
+  h2 { font-size: 16px; margin: 28px 0 8px; }
+  p { margin: 0 0 8px; color: var(--muted); }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); }
+  td.num { font-variant-numeric: tabular-nums; }
+  button, select { font: inherit; }
+  button.link { border: 0; background: none; padding: 0; color: var(--bar); text-decoration: underline; cursor: pointer; }
+  .shadow { font-weight: 700; }
+  svg { width: 100%; height: auto; background: #fff; border-bottom: 1px solid var(--line); }
+  svg text { font-size: 11px; fill: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Shifting Hulls</h1>
+  <p>Daily inspection plan of the simulated port-state-control office</p>
+</header>
+<main>
+  <label>Day <select id="day"></select></label>
+
+  <h2>Inspection plan</h2>
+  <p id="plan-info"></p>
+  <div class="scroll"><table>
+    <thead><tr><th>Rank</th><th>Hull (IMO)</th><th>Score</th><th>Reason</th><th>Outcome</th></tr></thead>
+    <tbody id="plan"></tbody>
+  </table></div>
+
+  <h2 id="hull-title">Hull history</h2>
+  <p id="hull-info">Select a hull in the plan to see its identities and events.</p>
+  <div class="scroll"><table><tbody id="hull"></tbody></table></div>
+
+  <h2>Catches per day</h2>
+  <p id="metrics"></p>
+  <svg id="chart" role="img" aria-label="Shadow hulls caught on each day"></svg>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function get(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.json();
+}
+
+// Names, notes and reasons are untrusted text: they only ever become text nodes.
+function row(cells) {
+  const tr = document.createElement("tr");
+  for (const cell of cells) {
+    const td = document.createElement("td");
+    if (typeof cell === "number") td.className = "num";
+    td.append(cell instanceof Node ? cell : String(cell ?? "-"));
+    tr.append(td);
+  }
+  return tr;
+}
+
+async function showHull(imo, day) {
+  const hull = await get(`/hulls/${encodeURIComponent(imo)}?day=${day}`);
+  $("hull-title").textContent = `Hull history: IMO ${hull.imo}`;
+  $("hull-info").textContent =
+    `${hull.identities.length} AIS identity record(s), ${hull.events.length} compliance event(s) ` +
+    `known before day ${hull.day}.`;
+  $("hull").replaceChildren(
+    ...hull.identities.map((record) => row([
+      "AIS identity", `MMSI ${record.mmsi}`,
+      `${record.names.join(", ")} (${record.flags.join(", ")})`,
+      `${record.first_seen.slice(0, 10)} to ${record.last_seen.slice(0, 10)}`,
+    ])),
+    ...hull.events.map((event) => row([
+      event.event_type.replaceAll("_", " "), event.mmsi ? `MMSI ${event.mmsi}` : "",
+      event.note, event.publish_time.slice(0, 10),
+    ])),
+  );
+}
+
+async function showDay(day) {
+  const plans = await get(`/plans?day=${day}`);
+  const executed = plans.find((p) => p.status === "accepted" || p.status === "fallback");
+  if (!executed) {
+    $("plan-info").textContent = "No plan was executed on this day.";
+    $("plan").replaceChildren();
+    return;
+  }
+  const plan = await get(`/plans/${encodeURIComponent(executed.plan_id)}`);
+  $("plan-info").textContent = `Method ${plan.method}, ${plan.items.length} hulls` +
+    (plan.status === "fallback" ? ", scorer fallback" : "");
+  $("plan").replaceChildren(...plan.items.map((item) => {
+    const button = document.createElement("button");
+    button.className = "link";
+    button.textContent = item.imo;
+    button.onclick = () => showHull(item.imo, day);
+    const outcome = document.createElement("span");
+    outcome.textContent = item.outcome ?? "-";
+    if (item.outcome === "shadow") outcome.className = "shadow";
+    return row([item.rank, button, Number((item.score ?? 0).toFixed(3)), item.reason, outcome]);
+  }));
+}
+
+function showMetrics(methods) {
+  if (!methods.length) return;
+  const run = methods[0];
+  $("metrics").textContent =
+    `${run.method}: ${run.catches_per_20.toFixed(2)} catches per 20 inspections over ` +
+    `${run.days} day(s), fallback rate ${(100 * run.fallback_rate).toFixed(0)}%`;
+  const svg = $("chart");
+  const width = 1000, height = 170, base = 145;
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const top = Math.max(1, ...run.catches_by_day.map((d) => d.catches));
+  const step = width / run.catches_by_day.length;
+  const make = (name, attributes, text) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    if (text !== undefined) node.textContent = text;
+    svg.append(node);
+  };
+  run.catches_by_day.forEach((d, i) => {
+    const bar = (d.catches / top) * 120;
+    make("rect", { x: i * step + 2, y: base - bar, width: Math.max(1, step - 4), height: bar, fill: "#1f6f8b" });
+    make("text", { x: (i + 0.5) * step, y: base - bar - 4, "text-anchor": "middle" }, d.catches);
+    make("text", { x: (i + 0.5) * step, y: height - 8, "text-anchor": "middle" }, d.day);
+  });
+}
+
+async function main() {
+  const days = [...new Set((await get("/plans")).map((p) => p.day))];
+  if (!days.length) {
+    $("plan-info").textContent = "No plans are stored yet. Run scripts/pipeline/run_loop.py first.";
+    return;
+  }
+  $("day").replaceChildren(...days.map((day) => new Option(day, day)));
+  $("day").value = days.at(-1);
+  $("day").onchange = (event) => showDay(event.target.value);
+  await showDay(days.at(-1));
+  showMetrics(await get("/metrics"));
+}
+
+main().catch((error) => { $("plan-info").textContent = String(error); });
+</script>
+</body>
+</html>

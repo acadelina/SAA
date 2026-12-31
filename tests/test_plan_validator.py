@@ -218,13 +218,13 @@ def test_the_ledger_from_outcomes_and_ais_matches_the_simulator_up_to_known_lags
       linked to its current MMSI on its entry day (both windows);
     * a retired clean hull still looks live for ``liveness_days - 1`` days
       after it left, so with the default 3-day window for up to 2 days
-      (D12; the simulator then inspects it as ``clean``);
+      (the simulator then inspects it as ``clean``);
     * with the measured AIS gap model on, a live hull can send nothing for a
       whole day, so under a one-day window it looks retired for that day. The
       default 3-day window rides over such a day, so this lag only appears
       with ``liveness_days == 1``. An adapted shadow hull is the exception:
       its probability of a gappy day is doubled (simulation_rules.md 3.1),
-      so it can, rarely, stay silent through the whole 3-day window (D12)
+      so it can, rarely, stay silent through the whole 3-day window
       and look retired for that day under the default window too.
     """
     config = SimulatorConfig(n_hulls=200, shadow_fraction=0.1, inspection_budget=10)

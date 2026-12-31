@@ -1,8 +1,8 @@
 """AIS gap and position-jump processes for Simulator v1.
 
 The noise model behind ``simulator_ais``, fitted to one day of real Danish
-AIS by ``scripts/analysis/fit_ais_noise_model.py`` (issue #14, decisions
-D24 to D26, ``docs/specs/simulation_rules.md`` Section 5).
+AIS by ``scripts/analysis/fit_ais_noise_model.py``
+(``docs/specs/simulation_rules.md`` Section 5).
 
 **Gaps.** A gap is a stretch of time in which a hull sends nothing. It is
 drawn per hull-day, in continuous time, independently of how many messages
@@ -22,10 +22,10 @@ the simulator schedules:
   is dropped, which only happens on the rare hull-days with many long gaps.
   With the default config that drops about 5% of drawn gaps, the longer
   ones, and leaves the 90th and 99th percentiles of the simulated lengths
-  about 4% below the measured ones (decision D25).
+  about 4% below the measured ones.
 
 A scheduled message that falls inside a gap is not sent; the hull keeps
-moving. At the default 20 messages per hull-day (decision D6), most short
+moving. At the default 20 messages per hull-day, most short
 gaps fall between two scheduled messages and remove nothing, which is what
 a 30-minute outage looks like to a receiver that samples a ship that
 coarsely. The gap process does not depend on that cadence, so it stays

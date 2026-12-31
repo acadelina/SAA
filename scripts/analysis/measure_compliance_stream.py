@@ -8,7 +8,7 @@ reports, separately for shadow and clean hulls:
 
 * events per hull-day (spec 4.2's s = 0 check: these must match), over all
   hull-days and over the hulls whose thinning windows (W days from each
-  coupled change, D19) all close inside the run while the hull is in the
+  coupled change) all close inside the run while the hull is in the
   fleet. A hull caught, or a run ending, inside a window keeps the coupled
   event's lead, so only the second figure should match at every s;
 * the share of in-run identity changes (churn and newcomers' entry
@@ -73,7 +73,7 @@ def measure(seed: int, config: SimulatorConfig, days: int) -> dict[str, list[int
             tally("events", world.hull(stream.subject(event.event_id)).is_shadow)
         for change in changes:
             if change.kind == "warm_start":
-                continue  # Not coupled (D19); the column is about in-run changes.
+                continue  # Not coupled; the column is about in-run changes.
             shadow = world.hull(change.imo).is_shadow
             change_days[change.imo].append(change.day)
             tally("changes", shadow)

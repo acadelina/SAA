@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from mcp.client import Client
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 Agent = Callable[[Client, int], Awaitable[None]]
 
 #: The wall-clock seconds one agent day may take before it is stopped and falls
-#: back (D32). At the 25 to 55 s per model turn measured with qwen3-8b in the
+#: back. At the 25 to 55 s per model turn measured with qwen3-8b in the
 #: smoke run (``docs/evidence_log.md``), 600 s holds about 11 to 24 single-call
 #: turns. Async model requests and resolver requests still running at the
 #: deadline are cancelled or abandoned, so the day ends on time.
@@ -150,6 +150,18 @@ async def stub_agent(session: Client, budget: int) -> None:
         for hull in eligible[:budget]
     ]
     await call_tool(session, "submit_inspection_plan", {"items": items})
+
+
+async def unreachable_agent(session: Client, budget: int) -> None:
+    """The "model server down" scenario: every day fails before any tool call."""
+    raise ConnectionError("the model server is down")
+
+
+def setup_for_day(setup: AgentSetup, day: int, down_from_day: int | None) -> AgentSetup:
+    """``setup``, or an agent whose model server is down from ``down_from_day`` on."""
+    if down_from_day is None or day < down_from_day:
+        return setup
+    return replace(setup, agent=unreachable_agent)
 
 
 #: The ``stub_agent`` method: the stub with the track-matching resolver.

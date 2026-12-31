@@ -1,8 +1,7 @@
 """Smoke test for the shared local LLM served by vLLM.
 
-Operationalises Week 1's done-when criterion in the Milestone 2 plan
-("Base services start and the LLM answers"): send one trivial chat
-completion to the configured vLLM endpoint and report whether it answered.
+Sends one trivial chat completion to the configured endpoint and reports
+whether it answered.
 
 vLLM exposes an OpenAI-compatible API, so this just needs the ``openai``
 client pointed at it. ``VLLM_BASE_URL`` points at a local GPU server or at a

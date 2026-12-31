@@ -90,7 +90,10 @@ def build_pairs(
         raise ValueError(
             f"{len(multi)} hulls with two or more records, fewer than {n_positive} positives"
         )
-    pairs = [Pair(*rng.sample(by_hull[imo], 2), True) for imo in rng.sample(multi, n_positive)]
+    pairs = []
+    for imo in rng.sample(multi, n_positive):
+        left, right = rng.sample(by_hull[imo], 2)
+        pairs.append(Pair(left, right, True))
 
     def tanker(imo: str) -> bool:
         return by_hull[imo][0].tanker

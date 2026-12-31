@@ -43,6 +43,7 @@ from shifting_hulls.agent import (
     AgentResult,
     AgentSetup,
     run_agent_day,
+    setup_for_day,
 )
 from shifting_hulls.agent_tools import day_view_from_store
 from shifting_hulls.baselines import RankedHull, pick_random
@@ -70,7 +71,7 @@ SCORER_METHODS = ("scorer", COMPLIANCE_METHOD, *AGENT_METHODS)
 
 #: How far the compliance blend may lift a hull above its scorer rank: the
 #: exploration score spans 0 to 1, so this is the same weight the agent's
-#: investigation queue uses (D36).
+#: investigation queue uses.
 COMPLIANCE_WEIGHT = 0.5
 
 
@@ -105,6 +106,7 @@ class StreamSystem:
         liveness_days: int = DEFAULT_LIVENESS_DAYS,
         agent: AgentSetup | None = None,
         agent_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        llm_down_from_day: int | None = None,
     ) -> None:
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, got {method!r}")
@@ -125,6 +127,8 @@ class StreamSystem:
         self.clean_cooldown_days = clean_cooldown_days
         self.liveness_days = liveness_days
         self.agent_timeout_seconds = agent_timeout_seconds
+        #: The "model server down" scenario: agent days from this one on fall back.
+        self.llm_down_from_day = llm_down_from_day
         self.scorer = scorer
         self.retrain_day = retrain_day
         self.store = StreamFeatureStore()
@@ -200,10 +204,11 @@ class StreamSystem:
             self.top_k_by_day[day] = top_k
         if self.agent is not None:
             start = time.perf_counter()
+            setup = setup_for_day(self.agent, day, self.llm_down_from_day)
             result = run_agent_day(
                 view,
-                self.agent.agent,
-                self.agent.resolve,
+                setup.agent,
+                setup.resolve,
                 timeout_seconds=self.agent_timeout_seconds,
             )
             self.agent_seconds[day] = time.perf_counter() - start

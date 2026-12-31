@@ -5,12 +5,12 @@ wording gets a new version id, and the version is stored with every plan the
 prompt made (``plans.detail``), so a result can always be traced to the exact
 prompt. Prompt work uses the development seeds, never the evaluation seeds.
 
-One exception is on record (D32): agent-v1's wording, and the ``eligible_only``
+One exception is on record: agent-v1's wording, and the ``eligible_only``
 argument of ``get_shortlist`` that it asks for, were changed after a smoke run
 on evaluation seed 2001, days 0 to 2, because the frozen development scorer
 refuses development seeds. Seed 2001 days 0-2 therefore shaped agent-v1. The
 replacement smoke check is E15, on development seed 1005 with a scorer trained
-on seeds 1001 to 1004; whether seed 2001 stays in E6 is a team decision.
+on seeds 1001 to 1004. Results on seed 2001 are reported with this note.
 """
 
 from __future__ import annotations

@@ -18,6 +18,8 @@ dependencies = [
     "numpy>=1.26,<3",
     "mcp>=2.4,<3",
     "anyio>=4.5,<5",
+    "fastapi>=0.110,<1",
+    "uvicorn>=0.30,<1",
 ]
 
 [project.optional-dependencies]
@@ -34,12 +36,13 @@ local-llm = [
     "torch>=2.4,<3",
     "transformers>=4.44,<6",
     "accelerate>=0.33,<2",
-    "fastapi>=0.110,<1",
-    "uvicorn>=0.30,<1",
 ]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+shifting_hulls = ["*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -58,5 +61,9 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
 python_version = "3.11"
-files = ["src"]
+files = ["src", "scripts"]
 check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*"]
+ignore_missing_imports = true

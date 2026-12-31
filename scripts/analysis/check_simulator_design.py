@@ -9,7 +9,7 @@ It answers three questions the spec depends on:
    inspected clean hulls from the eligible set, so the shadow share among
    eligible hulls rises during a run. That makes later days easier, not
    harder, and the random baseline above 1.0 per day. With matched clean
-   turnover (simulation_rules.md 1.2 as changed on 13 Dec 2026, proposed),
+   turnover (simulation_rules.md 1.2),
    each catch also replaces (N - S) / S random clean hulls with fresh ones,
    which frees some cooled-down slots; the second set of figures shows how
    much that moves the baseline.
