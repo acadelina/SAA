@@ -18,6 +18,11 @@ same small aggregates, and :func:`assemble_features` turns them into features:
 * :class:`StreamFeatureStore` keeps the aggregates in memory from the
   published stream records, for fast in-process experiments.
 
+The aggregates themselves (:func:`load_groups`, :func:`load_events`, or the
+store's ``groups`` and ``events``) are also what the agent's tools read
+(``shifting_hulls.agent_tools``): identity timelines with first and last
+fixes, and events with their times and notes.
+
 An AIS aggregate (:class:`IdentityGroup`) covers the rows that share an
 ``(imo, mmsi)`` pair, the IMO possibly missing. A row without an IMO counts
 for a hull when its MMSI is linked to exactly one IMO by the AIS rows before
@@ -133,12 +138,17 @@ class IdentityGroup:
 
     ``days`` and ``hours`` hold the day and hour indices (from day 0, negative
     before it) of the rows within the last :data:`SILENCE_DAYS` days and
-    :data:`GAP_HOURS` hours before the cutoff.
+    :data:`GAP_HOURS` hours before the cutoff. ``first_position`` and
+    ``last_position`` are the ``(lat, lon)`` of the first and last row; rows
+    with the same timestamp are ordered by latitude, then longitude.
     """
 
     imo: str | None
     mmsi: str
     first_seen: datetime
+    last_seen: datetime
+    first_position: tuple[float, float]
+    last_position: tuple[float, float]
     tanker: bool
     names: frozenset[str]
     flags: frozenset[str]
@@ -153,6 +163,7 @@ class EventRow:
     event_type: str
     imo: str | None
     mmsi: str | None
+    event_time: datetime
     publish_time: datetime
     note: str | None
 
@@ -263,7 +274,11 @@ def assemble_features(
 
 #: Every query of the feature service; they read the clean tables only.
 AIS_GROUPS_SQL = (
-    "SELECT imo, mmsi, min(ts), bool_or(ship_type BETWEEN 80 AND 89), "
+    "SELECT imo, mmsi, min(ts), max(ts), "
+    "(array_agg(lat ORDER BY ts, lat, lon))[1], (array_agg(lon ORDER BY ts, lat, lon))[1], "
+    "(array_agg(lat ORDER BY ts DESC, lat DESC, lon DESC))[1], "
+    "(array_agg(lon ORDER BY ts DESC, lat DESC, lon DESC))[1], "
+    "bool_or(ship_type BETWEEN 80 AND 89), "
     "array_agg(DISTINCT name), array_agg(DISTINCT flag), "
     "coalesce(array_agg(DISTINCT floor(extract(epoch FROM ts - %(zero)s) / 86400)::int) "
     "FILTER (WHERE ts >= %(days_from)s), '{}'), "
@@ -272,14 +287,14 @@ AIS_GROUPS_SQL = (
     "FROM clean_ais WHERE ts < %(before)s GROUP BY imo, mmsi"
 )
 EVENTS_SQL = (
-    "SELECT event_type, imo, mmsi, publish_time, note "
+    "SELECT event_type, imo, mmsi, event_time, publish_time, note "
     "FROM clean_compliance WHERE publish_time < %(before)s"
 )
 RESULTS_SQL = "SELECT day, imo, outcome FROM clean_results WHERE day < %(day)s ORDER BY day, imo"
 
 
-def load_features(conn: psycopg.Connection, day: int) -> Features:
-    """Features of every hull known before ``day``, from the clean tables."""
+def load_groups(conn: psycopg.Connection, day: int) -> list[IdentityGroup]:
+    """The AIS aggregates before ``day``, from ``clean_ais``."""
     before = cutoff(day)
     params = {
         "zero": DAY_ZERO,
@@ -287,28 +302,58 @@ def load_features(conn: psycopg.Connection, day: int) -> Features:
         "days_from": before - SILENCE_DAYS * _DAY,
         "hours_from": before - GAP_HOURS * _HOUR,
     }
-    groups = [
+    return [
         IdentityGroup(
             imo=imo,
             mmsi=mmsi,
             first_seen=first_seen,
+            last_seen=last_seen,
+            first_position=(first_lat, first_lon),
+            last_position=(last_lat, last_lon),
             tanker=bool(tanker),
             names=frozenset(names),
             flags=frozenset(flags),
             days=frozenset(days),
             hours=frozenset(hours),
         )
-        for imo, mmsi, first_seen, tanker, names, flags, days, hours in conn.execute(
-            AIS_GROUPS_SQL, params
+        for (
+            imo,
+            mmsi,
+            first_seen,
+            last_seen,
+            first_lat,
+            first_lon,
+            last_lat,
+            last_lon,
+            tanker,
+            names,
+            flags,
+            days,
+            hours,
+        ) in conn.execute(AIS_GROUPS_SQL, params).fetchall()
+    ]
+
+
+def load_events(conn: psycopg.Connection, day: int) -> list[EventRow]:
+    """The compliance events published before ``day``, from ``clean_compliance``."""
+    return [
+        EventRow(
+            event_type=event_type,
+            imo=imo,
+            mmsi=mmsi,
+            event_time=event_time,
+            publish_time=publish_time,
+            note=note,
+        )
+        for event_type, imo, mmsi, event_time, publish_time, note in conn.execute(
+            EVENTS_SQL, {"before": cutoff(day)}
         ).fetchall()
     ]
-    events = [
-        EventRow(event_type, imo, mmsi, publish_time, note)
-        for event_type, imo, mmsi, publish_time, note in conn.execute(
-            EVENTS_SQL, {"before": before}
-        ).fetchall()
-    ]
-    return assemble_features(groups, events, day)
+
+
+def load_features(conn: psycopg.Connection, day: int) -> Features:
+    """Features of every hull known before ``day``, from the clean tables."""
+    return assemble_features(load_groups(conn, day), load_events(conn, day), day)
 
 
 def load_results(conn: psycopg.Connection, before_day: int) -> list[tuple[int, str, str]]:
@@ -322,21 +367,35 @@ def load_results(conn: psycopg.Connection, before_day: int) -> list[tuple[int, s
 # -- In-process backend ----------------------------------------------------
 
 
+#: One AIS row's time and position: ``(ts, lat, lon)``. Tuples compare in
+#: the order of :data:`AIS_GROUPS_SQL`'s ``ORDER BY ts, lat, lon``.
+_Fix = tuple[datetime, float, float]
+
+
 @dataclass
 class _GroupState:
-    first_seen: datetime
+    first_fix: _Fix
     tanker_from: datetime | None = None
     names: dict[str, datetime] = field(default_factory=dict)
     flags: dict[str, datetime] = field(default_factory=dict)
-    hours: set[int] = field(default_factory=set)
+    #: The last fix of every sighted hour, by hour index.
+    last_fix_by_hour: dict[int, _Fix] = field(default_factory=dict)
     _sorted_hours: list[int] = field(default_factory=list)
+
+    def _hours(self) -> list[int]:
+        if len(self._sorted_hours) != len(self.last_fix_by_hour):
+            self._sorted_hours = sorted(self.last_fix_by_hour)
+        return self._sorted_hours
 
     def hours_between(self, start: int, end: int) -> list[int]:
         """The sighted hour indices in ``[start, end)``."""
-        if len(self._sorted_hours) != len(self.hours):
-            self._sorted_hours = sorted(self.hours)
-        hours = self._sorted_hours
+        hours = self._hours()
         return hours[bisect_left(hours, start) : bisect_left(hours, end)]
+
+    def last_fix_before(self, end: int) -> _Fix:
+        """The last fix in an hour before hour index ``end`` (there must be one)."""
+        hours = self._hours()
+        return self.last_fix_by_hour[hours[bisect_left(hours, end) - 1]]
 
 
 def _note_first(seen: dict[str, datetime], key: str, ts: datetime) -> None:
@@ -345,7 +404,7 @@ def _note_first(seen: dict[str, datetime], key: str, ts: datetime) -> None:
 
 
 class StreamFeatureStore:
-    """The aggregates of :func:`load_features`, kept from published stream records.
+    """The aggregates :func:`load_groups` and :func:`load_events` read, from stream records.
 
     Has the publisher interface (``xadd``) so the simulator can publish into it
     directly, and :meth:`add` for decoded payloads. Only the fields the
@@ -372,6 +431,7 @@ class StreamFeatureStore:
                     event_type=str(message["event_type"]),
                     imo=_optional_str(message.get("imo")),
                     mmsi=_optional_str(message.get("mmsi")),
+                    event_time=_timestamp(message["event_time"]),
                     publish_time=_timestamp(message["publish_time"]),
                     note=_optional_str(message.get("note")),
                 )
@@ -384,33 +444,40 @@ class StreamFeatureStore:
 
     def _add_ais(self, message: Mapping[str, object]) -> None:
         ts = _timestamp(message["ts"])
+        fix = (ts, _number(message["lat"]), _number(message["lon"]))
         key = (_optional_str(message.get("imo")), str(message["mmsi"]))
         state = self._groups.get(key)
         if state is None:
-            state = self._groups[key] = _GroupState(first_seen=ts)
-        state.first_seen = min(state.first_seen, ts)
+            state = self._groups[key] = _GroupState(first_fix=fix)
+        state.first_fix = min(state.first_fix, fix)
         ship_type = message["ship_type"]
         if isinstance(ship_type, int) and ship_type in TANKER_TYPES:
             if state.tanker_from is None or ts < state.tanker_from:
                 state.tanker_from = ts
         _note_first(state.names, str(message["name"]), ts)
         _note_first(state.flags, str(message["flag"]), ts)
-        state.hours.add((ts - DAY_ZERO) // _HOUR)
+        hour = (ts - DAY_ZERO) // _HOUR
+        state.last_fix_by_hour[hour] = max(fix, state.last_fix_by_hour.get(hour, fix))
 
     def groups(self, day: int) -> list[IdentityGroup]:
-        """The AIS aggregates as :func:`load_features` reads them for ``day``."""
+        """The AIS aggregates as :func:`load_groups` reads them for ``day``."""
         before = cutoff(day)
         hour_end = day * 24
         groups = []
         for (imo, mmsi), state in self._groups.items():
-            if state.first_seen >= before:
+            first_seen, first_lat, first_lon = state.first_fix
+            if first_seen >= before:
                 continue
+            last_seen, last_lat, last_lon = state.last_fix_before(hour_end)
             recent = state.hours_between(hour_end - SILENCE_DAYS * 24, hour_end)
             groups.append(
                 IdentityGroup(
                     imo=imo,
                     mmsi=mmsi,
-                    first_seen=state.first_seen,
+                    first_seen=first_seen,
+                    last_seen=last_seen,
+                    first_position=(first_lat, first_lon),
+                    last_position=(last_lat, last_lon),
                     tanker=state.tanker_from is not None and state.tanker_from < before,
                     names=frozenset(n for n, t in state.names.items() if t < before),
                     flags=frozenset(f for f, t in state.flags.items() if t < before),
@@ -421,6 +488,7 @@ class StreamFeatureStore:
         return groups
 
     def events(self, day: int) -> list[EventRow]:
+        """The compliance events as :func:`load_events` reads them for ``day``."""
         before = cutoff(day)
         return [event for event in self._events if event.publish_time < before]
 
@@ -435,6 +503,12 @@ class StreamFeatureStore:
 
 def _optional_str(value: object) -> str | None:
     return None if value is None else str(value)
+
+
+def _number(value: object) -> float:
+    if not isinstance(value, int | float):
+        raise ValueError(f"expected a number, got {value!r}")
+    return float(value)
 
 
 def _timestamp(value: object) -> datetime:

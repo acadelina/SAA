@@ -92,6 +92,39 @@ Review of E11 found the remaining 0.31 is the three all-time event counts: a you
 | Population AUC with listing events as extra positive labels | 0.839 | E12 | As E10 | Far below 0.968, now that the listing count is not a feature; they stay off (D28) |
 | Feature build and scoring of one day, in process | 176 ms median (max 343 ms) for 2,937 known hulls | E12 | As E10 | Same machine. From PostgreSQL 336 to 394 ms for 1,000 hulls (E10 row above; the AIS-only feature set reads the same tables) |
 
+## LLM resolver and agent on the simulator (E13 and a smoke run, our own measurement)
+
+`qwen/qwen3-8b` (Q4_K_M) in LM Studio on laptop B (RTX 5070 Ti Laptop GPU, 12 GB), reasoning on, temperature 0.6, prompts `resolver-v1` and `agent-v1`. A development model and a development measurement, not the plan's candidate (Qwen3-14B or Ministral 3 14B).
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Track-matching baseline on labelled identity pairs | Precision 0.682, recall 1.000, F1 0.811, ECE 0.113 | E13 | 30 pairs (15 same hull, 15 different) from one day of seed 1001, IMO removed from the records; `scripts/analysis/measure_resolver.py` | It never reads names: every same-type pair with a possible hand-over is called one hull at confidence 0.6 |
+| LLM resolver on the same pairs | Precision 0.812, recall 0.867, F1 0.839, ECE 0.145 | E13 | Same pairs, `llm_resolve`; all 30 replies parsed | 30 pairs only. Overconfident: 19 verdicts at 0.9 or above right 89.5% of the time, 6 at 0.8 to 0.9 right 50%. A simulated hull keeps its name across MMSIs, so this is mostly a name comparison |
+| LLM resolver latency | 16.8 s per pair (505 s for 30) | E13 | Wall time of `llm_resolve`, one request at a time | Reasoning on; most of it is reasoning tokens |
+| LLM agent, one day, in process | 51 to 68 s per day, 25 to 55 s per model turn, 2 tool calls (`get_shortlist`, `submit_inspection_plan`), no fallback, 3 of 3 days | Smoke run | Evaluation seed 2001 (the development scorer cannot run on development seeds), days 0 to 2, 2 AIS messages per hull-day, s = 0.5, `models/scorer-dev.txt`, `StreamSystem("agent")`; per-turn latency from the agent's INFO log of each model turn | A smoke check, not a result: the plans equalled the scorer's top-K on all 3 days (20 of 20), and the agent never used the timeline, events or resolver tools. It ran on an evaluation seed: `agent-v1`'s wording and `get_shortlist`'s `eligible_only` argument were changed after it, so seed 2001 days 0-2 shaped `agent-v1` (D32). The replacement smoke check is E15 on development seed 1005 with a scorer trained on 1001-1004; whether 2001 stays in E6 is a team decision. The per-turn figure sets the agent deadline (D32) |
+| Prompt size of one agent day | About 1,700 tokens before the shortlist, 9,700 after a shortlist of 40 eligible hulls; 26,000 when the model fetched a second, longer shortlist | Smoke run | Token counts reported by the server | At LM Studio's default 8,192-token context the first request after the shortlist fails (9,613 tokens), and the day falls back; load the model with 32k |
+| Reasoning before a tool call | 1,500 to 3,600 completion tokens per turn | Smoke run | Same | Why `VLLM_MAX_TOKENS` defaults to 8192 |
+
+## Scorer rerun and experiment harness (E17, E14, E15, our own measurement)
+
+E17 is `scripts/analysis/measure_scorer.py` rerun on main after the AIS gap model merged, as E10 otherwise (5 development seeds, 30 days, 2 AIS messages per hull-day, s = 0.5). E14 and E15 come from `scripts/analysis/run_experiment.py` and `analyze_experiment.py` (D34), 30 days, 2 AIS messages per hull-day. E14, E15 and E17 were run before hull adaptation existed (#24, D35), and the frozen scorer `models/scorer-dev.txt` was trained without it; after #24 merges, reproduce them with a `--config` that sets `adaptation_enabled: false`.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| P on the simulator with the AIS gap model: random, churn rule, scorer | 1.013 (SD 0.18), 3.567 (SD 0.47), 10.467 (SD 0.86) | E17 | As E10; per seed scorer 10.70, 10.30, 11.60, 9.20, 10.53 | Below E12's 10.873, which ran before the gap model merged; E12 stands as recorded |
+| P, scorer variants | Retrained on day 15 10.813, without ship type 4.967, with the agent's features 11.287 | E17 | As E10 | The agent's features are a sensitivity row, not a method |
+| Population AUC, scorer and churn rule | 0.965 (SD 0.007) and 0.829 (SD 0.026) | E17 | As E10, days 15 to 29 | Listing events as extra labels 0.845, so they stay off (D28) |
+| Frozen scorer for the evaluation seeds | Version `2b3d00efb8a4`, 6,000 rows, 687 positive, seeds 1001 to 1005 | E17 | `--save models/scorer-dev.txt` | Replaces `ec2e221889d4` (E12); `models/` is not committed |
+| Feature build and scoring of one day, in process | 215 ms median (max 343 ms) for 2,839 known hulls | E17 | Day 15 of seed 1001, 20 AIS messages per hull-day, 5 repeats | Same machine as E10 to E12 |
+| Stub agent minus scorer on the evaluation seeds, s = 0.5 | G = 0.000 on every seed, all 30 days and days 1 to 10; t-interval and bootstrap [0, 0] | E14 | 10 seeds x 2 methods, frozen scorer `2b3d00efb8a4` | A harness check: the stub submits the scorer's top-K, so 0 is the only correct answer |
+| P, scorer on the evaluation seeds, s = 0.5 | 10.510 (SD 0.440); per seed 10.13 to 11.00 (2009: 9.57) | E14 | Precision 0.525, 284.7 wasted inspections a run, new-hull yield 0.86, 2,639 of 3,074 replacements caught within 10 days, Kaplan-Meier median 0 days | Not a reported result: E14 checks the harness. Median 0 days: 2,352 of the 3,074 replacements (77%) are caught on the day they enter, 363 never; likely because a newcomer's warm-start history, MMSI churn included, is published before that day's decision. Worth a look before the main experiment |
+| Time of one in-process run, 30 days | 11 to 12 s (scorer), 12 to 14 s (stub agent through the MCP tools); 4 min 5 s for all 20 | E14 | Wall time, one process, sequential | One laptop; 2 AIS messages per hull-day |
+| P, LLM agent and scorer on development seed 1005, s = 1 | Agent 11.733, scorer 11.300: +0.433 over 30 days, +0.600 over days 1 to 10 | E15 | `qwen/qwen3-8b` in LM Studio on laptop B, reasoning on, temperature 0.6, prompts `agent-v1` and `resolver-v1`; scorer `e67a8f4ab29a` trained in process on seeds 1001 to 1004 | One development seed, so no interval and no claim: the first 30-day agent run, not a result. Precision 0.587 against 0.565, new-hull yield 0.878 against 0.873 |
+| Agent fallback rate | 1 of 30 days (0.033) | E15 | Day 16: the submitted plan named "357", which links to no known hull, so the validator executed the scorer's top-K | A truncated IMO, likely copied wrongly from the shortlist; once on day 24 the model also asked `get_events` for "345" and was told it is unknown |
+| Agent latency per day | Median 58 s (44 to 143 s), 2,103 s for 30 days; 77 model turns of the agent, plus 3 resolver requests (one per `resolve_identity` call) | E15 | Wall time of `run_agent_day` per day | Far inside the 600 s deadline; one GPU laptop, LM Studio, not vLLM |
+| Agent tool use | 2.6 calls a day: 30 `get_shortlist`, 30 `submit_inspection_plan`, 8 `get_events`, 6 `get_timeline`, 3 `resolve_identity` | E15 | Counted from the server's tool-call log | Unlike the smoke run, it now looks closer at some hulls, on a few days only |
+| Outside top-K share, agent | 0.102: 61 of 600 picks outside the scorer's eligible top-K, on 10 of 30 days | E15 | Per spec 2.2, top-K over eligible hulls with the run's scorer | On the other 20 days the plan equals the scorer's top-K |
+
 ## Simulator design checks (our own computation, not data)
 
 These come from `scripts/analysis/check_simulator_design.py`, which is in the repo and reproducible, except the two AIS gap rows, which come from the simulator itself through `tests/test_simulator_noise.py`.
@@ -164,6 +197,48 @@ Code in `scripts/backtest/`, design fixed before any control was fetched in [doc
 | AUC of the same features over full history, no cutoff | Rate (`mmsi_rate`) 0.84 overall, 0.78 within tankers; count (`n_mmsi`) 0.90 overall, 0.86 within tankers | Same features, cutoff removed | Exploratory, run after the main result | The rate reproduces the pilot's 0.84 and 0.77; the count matches the 0.89 implied by the churn rule's 12.5 catches. The pilot cohort was 149 hulls per side, this one is 182 and 766, so the match is descriptive rather than a replication |
 | Prospective AUC of a logistic model on all features, temporal holdout | 0.78 all hulls, 0.64 tankers | Same | Train on positives listed 2024-06 to 2024-12, test on those listed 2025-02 | Only positives are split by date, so this is a weak temporal test |
 | Rows classified as tankers among positives against controls | 182 of 182 against 121 of 766 | Same | GFW vessel class containing "tanker" | The all-hull comparison partly measures ship type, not churn |
+
+## How much of the prize the agent takes (E20, our own measurement)
+
+Same days, same scorer, same prompts; the agent the only thing that reads the tools.
+
+| Method | Catches a day | Precision | Fallbacks |
+|---|---|---|---|
+| scorer | 11.37 | 0.568 | - |
+| compliance rule (E19's ceiling) | 13.87 | 0.693 | - |
+| agent, gemma-4-E4B-it | 12.05 | 0.603 | 20% |
+
+The agent beats the scorer by +0.68 catches a day, positive on both seeds, and reaches 27% and 28% of the +2.50 a day that the rule reaches at the same coupling. The gap to the rule is where the remaining work is, and it is not a reasoning gap: the six losing days on each seed are three model errors repeated, a repeated hull, a truncated IMO and a plan of nineteen items.
+
+**Caveat.** Two development seeds, one model, temperature 0.6. Enough to place the agent on the scale between the scorer and the rule, not enough to publish as a final number.
+
+## What is there to gain from the channels the scorer cannot read (E19, our own measurement)
+
+A deterministic rule ranks the eligible hulls by the scorer's score plus half the exploration score of D36, which counts six compliance and remark indicators, unusual churn, unusual silence and a recent event. It is the ceiling for anything that reads those channels, because it applies them directly and without a model's noise. Development seeds 1005 and 1006, 30 days, scorer trained on 1001 to 1004.
+
+| Strength | Precision, scorer | Precision, rule | G (catches a day) | Bootstrap 95% |
+|---|---|---|---|---|
+| 0 | 0.568 | 0.568 | +0.17 | -0.13 to +0.47 |
+| 0.25 | 0.568 | 0.611 | +0.85 | +0.60 to +1.10 |
+| 0.50 | 0.568 | 0.643 | +1.50 | +1.47 to +1.53 |
+| 1.00 | 0.568 | 0.693 | +2.50 | +2.37 to +2.63 |
+
+The gain is zero when the channels carry nothing and rises monotonically with how much they carry, which is the signature of using the coupling rather than a leak. Over the first ten days of a run the gain is +0.75, close to E17's +0.82 from handing the same features to a learned scorer: most of the advantage accumulates as compliance history builds, so a short run understates it.
+
+**Caveat.** Two development seeds, and the simulator's coupling strength is a modelling assumption, not a measured fact about the world. The honest reading is that this is the size of the prize inside the simulation at each strength, not a prediction about real port state control. **Source:** `results/E19sweep`, registered as E19.
+
+## Agent on the GPU server and the harness of D36 (E18, our own measurement)
+
+E18 is the agent of D36 on gemma-4-E4B-it served by vLLM on one H100, two development seeds, 10 days.
+
+| Claim | Value | Source | How it was measured | Caveat |
+|---|---|---|---|---|
+| Generation speed, gemma-4-E4B-it FP8 on one H100 | About 165 tokens/s on a short prompt, 125 tokens/s with a 10.6k-token prompt; prefill about 5,200 tokens/s | Our measurement | One request at a time on an idle server, temperature 0 | 4B active class, 128k context, `--gpu-memory-utilization 0.85` |
+| Catches, agent against scorer, 10 days | Seed 1005: 135 against 137. Seed 1006: 137 against 126 | E18 | `run_experiment.py --methods agent,scorer --train-seeds 1001-1004 --days 10` | Two development seeds, no interval |
+| Plans that differ from the scorer's eligible top-K | 11 of 20 days (1005: 6 of 10, 1006: 5 of 10), 1 to 6 picks outside it on those days | E18 | `picks` against `scorer_top_k` in the run files | Before D36 the plan was identical on 40 of 40 days across seeds 1005, 1006, 1007 and 1010 |
+| Fallbacks | 3 of 20 days (1005 days 2 and 6, 1006 day 8) | E18 | `fell_back` in the run files | 5 of 10 on seed 1005 before the mechanism; all three days still reached the model, none was a server failure |
+| Time per agent day | Median 14.3 s (1005) and 20.0 s (1006), worst 62.1 s | E18 | `agent_seconds` in the run files | Two runs sharing one GPU; the two-minute rule holds |
+| Failure modes the harness now handles | Context overflow at a 16k server (2 of 10 days on seed 1005), a day spending all 12 calls without a submission (seed 1005 day 0), and a tool call written as `<|tool_call>call:...` text (4 of 20 days before the salvage) | Our measurement | Server logs and run files | The model, not the harness, remains the main source of variance |
 
 ## Local LLM stand-ins (our own measurement, not the real serving stack)
 

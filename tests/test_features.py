@@ -35,6 +35,8 @@ def _ais(imo: str | None, mmsi: str, hours: float, ship_type: int = 70) -> dict[
         "name": "SEA STAR",
         "flag": "PA",
         "ship_type": ship_type,
+        "lat": 55.0,
+        "lon": 11.0,
     }
 
 
@@ -43,6 +45,7 @@ def _event(imo: str | None, mmsi: str | None, hours: float, kind: str, note: str
         "event_type": kind,
         "imo": imo,
         "mmsi": mmsi,
+        "event_time": (DAY_ZERO + timedelta(hours=hours - 1)).isoformat(),
         "publish_time": (DAY_ZERO + timedelta(hours=hours)).isoformat(),
         "note": note,
     }
